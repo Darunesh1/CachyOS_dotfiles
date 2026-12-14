@@ -6,6 +6,7 @@
 #include "swipe.hpp"
 
 #include <hyprland/src/plugins/PluginAPI.hpp>
+#include <hyprland/src/pointer/PointerManager.hpp>
 #include <hyprland/src/state/MonitorState.hpp>
 #include <hyprland/src/workspace/HLWorkspace.hpp>
 #include <hyprland/src/render/Renderer.hpp>
@@ -107,6 +108,34 @@ void noteCapture(std::uint64_t ns) noexcept {
 // Everything below runs inside the compositor: nothing may throw out of it.
 void requestFrame() noexcept;
 
+// Game Mode lets a fullscreen game go straight to the screen (direct scanout), where nothing
+// of the cube can be drawn. A software cursor blocks that, so one is held while the cube is
+// open, and only then.
+std::vector<PHLMONITORREF> composed;
+
+void holdComposition(bool hold) noexcept {
+    try {
+        if (!Pointer::mgr() || hold != composed.empty())
+            return;
+        if (hold) {
+            if (!State::monitorState())
+                return;
+            for (const auto& monitor : State::monitorState()->monitors()) {
+                if (!monitor)
+                    continue;
+                composed.emplace_back(monitor);
+                Pointer::mgr()->lockSoftwareForMonitor(monitor);
+            }
+            return;
+        }
+        for (const auto& ref : composed)
+            if (const auto monitor = ref.lock())
+                Pointer::mgr()->unlockSoftwareForMonitor(monitor);
+        composed.clear();
+    } catch (...) {
+    }
+}
+
 void invalidate() noexcept {
     content.invalidateAll();
     // A window may have left a hidden workspace: a frame lets the live faces notice.
@@ -124,6 +153,7 @@ void resetAll() noexcept {
         pendingDrop.reset();
         pendingReorder.reset();
         live.stop();
+        holdComposition(false);
         content.clear();
         lastFrame = {};
     } catch (...) {
@@ -326,7 +356,20 @@ void installSwipe() {
     }));
 }
 
+// Over an opaque fullscreen window Hyprland draws that window and nothing else, so the stage
+// the cube is drawn in never comes. This runs before that choice is used, on every frame.
+void beforeFrame(const PHLMONITOR& monitor) noexcept {
+    const bool open = core.snapshot().phase != prism::Phase::Closed && !sessionLocked();
+    holdComposition(open);
+    if (!open)
+        live.stop();
+    else if (monitor)
+        monitor->m_solitaryClient.reset(); // chosen again on the next frame: nothing to restore
+}
+
 void onRenderStage(const Event::SRenderStageEvent& event) {
+    if (event.stage == RENDER_BEGIN)
+        beforeFrame(event.monitor);
     if (event.stage != RENDER_POST_WINDOWS)
         return;
     prism::noteRenderStage();
@@ -645,6 +688,8 @@ int renderDiagnostics(lua_State* state) noexcept {
     lua_setfield(state, -2, "liveRedrawNsMax");
     lua_pushinteger(state, static_cast<lua_Integer>(live.awake()));
     lua_setfield(state, -2, "liveWindows");
+    lua_pushboolean(state, !composed.empty());
+    lua_setfield(state, -2, "composing");
     return 1;
 }
 
@@ -850,6 +895,7 @@ int pointerRelease(lua_State* state) noexcept {
 int reset(lua_State* state) noexcept {
     core.reset();
     live.stop();
+    holdComposition(false);
     swipeRouter.reset();
     pointerRouter.reset();
     swallowedButtons.clear();
@@ -999,6 +1045,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
 APICALL EXPORT void PLUGIN_EXIT() {
     renderListener.reset();
     live.stop();
+    holdComposition(false);
     invalidators.clear();
     swipeListeners.clear();
     pointerListeners.clear();

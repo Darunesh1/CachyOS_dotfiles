@@ -1,6 +1,16 @@
 #!/usr/bin/bash
 set -euo pipefail
 
+# A broken edit once made this script call itself without end, on the host: the kernel ran
+# out of memory and killed the whole session (2026-12-14). So a run lives in a cage with a
+# process and memory limit, and no function may nest deeply.
+FUNCNEST=40
+if [[ ${1-} != --inside && -z ${PRISM_CAGED-} ]]; then
+    export PRISM_CAGED=1
+    exec /usr/bin/systemd-run --user --scope --quiet --collect \
+        -p TasksMax=800 -p MemoryMax=3G -p MemorySwapMax=0 -- /usr/bin/bash "$0" "$@"
+fi
+
 usage() {
     cat <<'EOF'
 Usage: nested.sh --check
@@ -13,6 +23,7 @@ Usage: nested.sh --check
        nested.sh --autoload [PLUGIN]
        nested.sh --reorder [PLUGIN]
        nested.sh --live [PLUGIN]
+       nested.sh --fullscreen [PLUGIN]
 
 --check       Start an isolated Hyprland and verify its Wayland output.
 --lifecycle   Verify Prism load and unload on the same isolated instance.
@@ -31,6 +42,8 @@ Usage: nested.sh --check
 --live        A terminal on a hidden workspace blinks red and green; its cube face must
               blink too. Still windows must cause no redraw, closing must leave no window
               awake, and the lite tier must stay still.
+--fullscreen  Open Prism over a fullscreen window: it must be drawn, and the window must
+              still be fullscreen afterwards.
 --windows     With --screenshot: first open a red, green and blue window on workspaces
               1, 2 and 3, so each face has distinct content.
 COUNT         1 to 100, default 10.
@@ -745,6 +758,64 @@ test_live() {
     expect_lua 'Back to full' "local p = hl.plugin.prism; assert(p.reset()); assert(p.setQuality('full')); return 'ok'" ok
 }
 
+# How much of the nested output is the blue test window, in percent.
+blue_percent() {
+    local shot="$XDG_RUNTIME_DIR/shot.ppm"
+    WAYLAND_DISPLAY="$XDG_RUNTIME_DIR/$child_socket" /usr/bin/timeout 10s /usr/bin/grim -t ppm "$shot" \
+        || fail 'could not capture the nested output with grim'
+    /usr/bin/python3 -I -W ignore::DeprecationWarning - "$shot" <<'PY'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert('RGB').resize((320, 200), Image.NEAREST)
+blue = sum(1 for r, g, b in im.getdata() if abs(r - 0x20) < 30 and abs(g - 0x40) < 30 and abs(b - 0xd0) < 30)
+print(blue * 100 // (320 * 200))
+PY
+}
+
+fullscreen_state() { nested_ctl -j activewindow | /usr/bin/jq -r '.fullscreen'; }
+
+test_fullscreen() {
+    local before after covered
+    open_test_windows
+    /usr/bin/sleep 2
+    expect_lua 'Fullscreen: make the window fullscreen' "hl.dispatch(hl.dsp.window.fullscreen()); return 'ok'" ok
+    /usr/bin/sleep 1.5
+    [[ $(fullscreen_state) == 2 ]] || fail "the test window is not fullscreen: $(fullscreen_state)"
+    # Hyprland draws only the fullscreen window when nothing else is on screen, and the sandbox
+    # starts with a warning notification. Without this check the test would prove nothing.
+    nested_ctl dismissnotify >/dev/null || fail 'could not dismiss the notifications'
+    /usr/bin/sleep 2
+    local alone
+    alone=$(nested_ctl -j monitors | /usr/bin/jq -r '.[0].solitary')
+    [[ $alone != 0 ]] || fail "Hyprland is not drawing the window alone: $(nested_ctl -j monitors | /usr/bin/jq -c '.[0].solitaryBlockedBy')"
+    covered=$(blue_percent)
+    (( covered >= 90 )) || fail "the fullscreen window does not cover the output: $covered %"
+
+    before=$(live_diag drawn)
+    expect_lua 'Fullscreen: open' "local p = hl.plugin.prism; assert(p.setWorkspaces({1, 2, 3})); assert(p.open(3)); return 'ok'" ok
+    wait_phase open
+    after=$(live_diag drawn)
+    (( after > before )) || fail 'Prism is open but was never drawn'
+    expect_lua 'Fullscreen: scanout is blocked while open' 'return hl.plugin.prism.renderDiagnostics().composing' true
+    covered=$(blue_percent)
+    (( covered > 5 && covered < 70 )) || fail "the cube is not on screen: the window still covers $covered %"
+    printf 'Fullscreen: the cube is drawn (%s frames, window face %s %% of the output)\n' "$((after - before))" "$covered"
+
+    expect_lua 'Fullscreen: close' "assert(hl.plugin.prism.close(false)); return 'ok'" ok
+    wait_phase closed
+    /usr/bin/sleep 0.5
+    expect_lua 'Fullscreen: nothing held after close' 'return hl.plugin.prism.renderDiagnostics().composing' false
+    [[ $(fullscreen_state) == 2 ]] || fail 'the window lost fullscreen'
+    covered=$(blue_percent)
+    (( covered >= 90 )) || fail "the fullscreen window did not come back: $covered %"
+
+    expect_lua 'Fullscreen: open and reset' "local p = hl.plugin.prism; assert(p.open(3)); assert(p.reset()); return p.renderDiagnostics().composing" false
+
+    # Left open: the unload that follows must let go as well.
+    expect_lua 'Fullscreen: open before unload' "local p = hl.plugin.prism; assert(p.open(3)); return 'ok'" ok
+    /usr/bin/sleep 0.5
+}
+
 rss_kb() { /usr/bin/awk '/^VmRSS:/ {print $2}' "/proc/$child_pid/status"; }
 
 diag() {
@@ -910,6 +981,7 @@ LUA
             --safety) test_safety ;;
             --reorder) test_reorder ;;
             --live) test_live ;;
+            --fullscreen) test_fullscreen ;;
             --stress) test_stress ;;
         esac
 
@@ -918,7 +990,7 @@ LUA
         plugins=$(nested_ctl -j plugin list) || fail "cycle $cycle: could not read unloaded plugins"
         /usr/bin/jq -e '. == []' <<<"$plugins" >/dev/null \
             || fail "cycle $cycle: expected an empty plugin list: $plugins"
-        if [[ $mode == --gesture || $mode == --screenshot || $mode == --driver || $mode == --safety || $mode == --stress || $mode == --autoload || $mode == --reorder || $mode == --live ]]; then
+        if [[ $mode == --gesture || $mode == --screenshot || $mode == --driver || $mode == --safety || $mode == --stress || $mode == --autoload || $mode == --reorder || $mode == --live || $mode == --fullscreen ]]; then
             expect_lua 'Prism Lua namespace after unload' 'return type(hl.plugin.prism)' nil
         fi
         printf 'Cycle %s/%s on PID %s: [] -> [Prism] -> []\n' "$cycle" "$cycles" "$child_pid"
@@ -943,7 +1015,7 @@ case $mode in
     --check)
         [[ $# == 1 ]] || fail 'usage: nested.sh --check'
         ;;
-    --lifecycle|--gesture|--screenshot|--driver|--safety|--stress|--autoload|--reorder|--live)
+    --lifecycle|--gesture|--screenshot|--driver|--safety|--stress|--autoload|--reorder|--live|--fullscreen)
         shift
         cycles=1
         if [[ $mode == --lifecycle ]]; then
