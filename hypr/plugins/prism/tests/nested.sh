@@ -11,6 +11,7 @@ Usage: nested.sh --check
        nested.sh --safety [PLUGIN]
        nested.sh --stress [PLUGIN]
        nested.sh --autoload [PLUGIN]
+       nested.sh --reorder [PLUGIN]
 
 --check       Start an isolated Hyprland and verify its Wayland output.
 --lifecycle   Verify Prism load and unload on the same isolated instance.
@@ -25,6 +26,7 @@ Usage: nested.sh --check
 --safety      Open three windows, then abuse Prism while open: new window, workspace
               removed, reset mid-animation, 40 fast open/close cycles, unload while
               open. The nested compositor must stay alive and answer after each.
+--reorder     Renumber workspaces the way a reorder does and check where the windows go.
 --windows     With --screenshot: first open a red, green and blue window on workspaces
               1, 2 and 3, so each face has distinct content.
 COUNT         1 to 100, default 10.
@@ -412,6 +414,35 @@ test_autoload() {
     expect_lua 'Autoload quality' "return hl.plugin.prism.renderDiagnostics().quality" full
 }
 
+# "workspace of the red window, green, blue" (they were opened on 1, 2 and 3).
+window_places() {
+    nested_ctl -j clients | /usr/bin/jq -c '[sort_by(.pid)[] | .workspace.id]'
+}
+
+renumber() {
+    nested_ctl repl "local r = hl.dispatch(hl.dsp.workspace.change_id({ workspace = $1, id = $2 })); return tostring(type(r) == 'table' and (r.error or r.ok) or r)"
+}
+
+test_reorder() {
+    local places
+    open_test_windows
+    /usr/bin/sleep 2
+    expect_lua 'Reorder setup: active workspace' "return tostring(hl.get_active_workspace().id)" 3
+    places=$(window_places)
+    [[ $places == '[1,2,3]' ]] || fail "setup: windows are on $places"
+    printf 'Reorder onto a used id answers: %s\n' "$(renumber 1 2 2>&1)"
+    places=$(window_places)
+    [[ $places == '[1,2,3]' ]] || fail "renumbering onto a used id moved something: $places"
+    # A swap of 1 and 3 through spare ids.
+    renumber 1 101 >/dev/null; renumber 3 103 >/dev/null
+    renumber 101 3 >/dev/null; renumber 103 1 >/dev/null
+    places=$(window_places)
+    [[ $places == '[3,2,1]' ]] || fail "swap of 1 and 3: windows are on $places"
+    printf 'Reorder swap: windows now on %s\n' "$places"
+    expect_lua 'Reorder: the view follows the workspace' "return tostring(hl.get_active_workspace().id)" 1
+    expect_lua 'Reorder: no spare id left' "local n = 0; for _, w in ipairs(hl.get_workspaces()) do if w.id > 10 then n = n + 1 end end; return tostring(n)" 0
+}
+
 alive() { expect_lua "Alive after $1" 'return 6 * 7' 42 >/dev/null; }
 
 test_safety() {
@@ -615,6 +646,7 @@ LUA
             --driver) test_driver ;;
             --autoload) test_autoload ;;
             --safety) test_safety ;;
+            --reorder) test_reorder ;;
             --stress) test_stress ;;
         esac
 
@@ -623,7 +655,7 @@ LUA
         plugins=$(nested_ctl -j plugin list) || fail "cycle $cycle: could not read unloaded plugins"
         /usr/bin/jq -e '. == []' <<<"$plugins" >/dev/null \
             || fail "cycle $cycle: expected an empty plugin list: $plugins"
-        if [[ $mode == --gesture || $mode == --screenshot || $mode == --driver || $mode == --safety || $mode == --stress || $mode == --autoload ]]; then
+        if [[ $mode == --gesture || $mode == --screenshot || $mode == --driver || $mode == --safety || $mode == --stress || $mode == --autoload || $mode == --reorder ]]; then
             expect_lua 'Prism Lua namespace after unload' 'return type(hl.plugin.prism)' nil
         fi
         printf 'Cycle %s/%s on PID %s: [] -> [Prism] -> []\n' "$cycle" "$cycles" "$child_pid"
@@ -648,7 +680,7 @@ case $mode in
     --check)
         [[ $# == 1 ]] || fail 'usage: nested.sh --check'
         ;;
-    --lifecycle|--gesture|--screenshot|--driver|--safety|--stress|--autoload)
+    --lifecycle|--gesture|--screenshot|--driver|--safety|--stress|--autoload|--reorder)
         shift
         cycles=1
         if [[ $mode == --lifecycle ]]; then
