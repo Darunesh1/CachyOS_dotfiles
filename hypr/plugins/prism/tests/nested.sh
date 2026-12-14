@@ -522,6 +522,19 @@ test_reorder() {
     wait_places '[3,2,1]' 'a failed reorder'
     expect_lua 'Reorder: still no spare id' "local n = 0; for _, w in ipairs(hl.get_workspaces()) do if w.id > 10 then n = n + 1 end end; return tostring(n)" 0
     expect_lua 'Reorder driver reset' "_G.drv.reset(); return hl.plugin.prism.snapshot().phase" closed
+
+    # A dragged workspace whose last window closes must drop the drag. You are on 1; the
+    # green window is alone on 2.
+    expect_lua 'Vanish: open' "return tostring(_G.drv.toggle())" true
+    wait_phase open
+    expect_lua 'Vanish: turn to 2' "assert(hl.plugin.prism.rotate(1)); return 'ok'" ok
+    wait_still
+    expect_lua 'Vanish: pick up 2' "local p = hl.plugin.prism; local at = assert(p.faceCentre(2, 0.5, 1)); assert(p.pointerPress(at.x, at.y + 0.03)); return tostring(p.pointerMove(at.x + 0.06, at.y + 0.03))" true
+    wait_still
+    /usr/bin/kill "$(nested_ctl -j clients | /usr/bin/jq -r 'sort_by(.pid)[1].pid')"
+    /usr/bin/sleep 1
+    expect_lua 'Vanish: the drag is gone' "local p = hl.plugin.prism; return tostring(p.pointerMove(0.5, 0.5)) .. ' ' .. tostring(p.faceCentre(2))" 'false nil'
+    expect_lua 'Vanish: release does nothing' "local p = hl.plugin.prism; p.pointerRelease(0.5, 0.5); _G.drv.reset(); return 'ok'" ok
 }
 
 wait_still() {

@@ -263,6 +263,10 @@ local function watch()
         -- A workspace dropped on another. (The check: a plugin built before this existed.)
         local reorder = p.takeReorder and p.takeReorder()
         if reorder then apply_reorder(p, reorder.from, reorder.to) end
+        -- While something is being dragged, keep the plugin's list current: a workspace whose
+        -- last window closes is gone, and the drag has to notice. Only while dragging,
+        -- because every call also redraws.
+        if s.phase == "open" and s.flatness > 0 then send_workspaces(p) end
         if s.phase ~= last_phase then last_phase, since = s.phase, 0 end
         local delay = s.animating and 30 or 100
         since = since + delay
