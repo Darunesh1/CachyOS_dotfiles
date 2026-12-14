@@ -90,6 +90,18 @@ local function workspace_ids()
     return ids
 end
 
+-- The "+ New workspace" face stands for one past the highest number, as long as
+-- SUPER+number can still reach it. nil: no such face.
+local function new_id(ids)
+    local top = ids[#ids]
+    if top and top < 10 then return top + 1 end
+end
+
+local function send_workspaces(p)
+    local ids = workspace_ids()
+    return p.setWorkspaces(ids, new_id(ids))
+end
+
 local function active_id()
     local w = hl.get_active_workspace()
     return w and w.id or nil
@@ -150,8 +162,9 @@ local function watch()
             watching = false
             leave_keys()
             -- Only a workspace that still exists: focusing a number that was closed while
-            -- the cube was open would silently create an empty one.
-            local exists = false
+            -- the cube was open would silently create an empty one. The "+" face is the
+            -- one case where creating it is the point.
+            local exists = chosen == s.newWorkspace
             for _, id in ipairs(workspace_ids()) do
                 if id == chosen then exists = true break end
             end
@@ -170,7 +183,10 @@ local function watch()
             -- The faces show pictures from before the move: re-capture once it has happened.
             hl.timer(function()
                 local q = plugin()
-                if q then q.refresh() end
+                if q then
+                    send_workspaces(q) -- dropped on "+": it is a real workspace now
+                    q.refresh()
+                end
             end, { type = "oneshot", timeout = 250 })
         end
         if s.phase ~= last_phase then last_phase, since = s.phase, 0 end
@@ -214,7 +230,7 @@ function M.gesture(dir)
             if not cur then return false end
             last_t, vy = nil, 0
             apply_quality()
-            if not (p.setWorkspaces(workspace_ids()) and p.begin(dir, cur)) then return false end
+            if not (send_workspaces(p) and p.begin(dir, cur)) then return false end
             active = true
             feed(e)
             return true
@@ -244,7 +260,7 @@ function M.toggle()
         local cur = active_id()
         if not cur then return true end
         apply_quality()
-        p.setWorkspaces(workspace_ids())
+        send_workspaces(p)
         p.open(cur)
     else
         p.close(true)

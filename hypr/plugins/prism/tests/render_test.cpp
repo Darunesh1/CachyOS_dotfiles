@@ -108,6 +108,22 @@ int main() {
             if (i > 0)
                 check(row[i - 1].point(1, 0).x <= l.x + 1e-9, "faces of the flat row overlap");
         }
+        // In number order, left to right and centred, whichever face was in front: a
+        // workspace is reordered by dropping it on a position in this row.
+        for (const double position : {0.0, 1.0, 2.5, -3.0, 9.0}) {
+            const auto any = projectFaces(many, position, 1, 1);
+            double previousX = -1, leftEdge = 1, rightEdge = 0;
+            for (const auto id : many) {
+                const auto face = std::ranges::find(any, id, &prism::ProjectedFace::workspace);
+                check(face != any.end(), "the flat row lost a workspace");
+                const double x = face->point(0.5, 0.5).x;
+                check(x > previousX, "the flat row is not in number order");
+                previousX = x;
+                leftEdge = std::min(leftEdge, face->point(0, 0).x);
+                rightEdge = std::max(rightEdge, face->point(1, 0).x);
+            }
+            check(near(leftEdge, 1 - rightEdge), "the flat row is not centred");
+        }
         // Folded back (flatness 0) is the plain cube again.
         check(projectFaces(many, 0, 1, 0).size() == projectFaces(many, 0, 1).size(), "default flatness changed");
     }

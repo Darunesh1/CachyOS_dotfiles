@@ -143,6 +143,14 @@ void applyQuality(prism::Quality quality) noexcept {
     }
 }
 
+// The faces that are real workspaces: the "+" face has nothing to capture.
+std::vector<prism::WorkspaceId> realWorkspaces() {
+    auto ids = core.workspaces();
+    if (const auto virtualId = core.virtualWorkspace())
+        std::erase(ids, *virtualId);
+    return ids;
+}
+
 // Labels under the faces: text sized to the screen, the current workspace in the accent colour.
 void prepareLabels(prism::WorkspaceId origin) noexcept {
     try {
@@ -150,7 +158,7 @@ void prepareLabels(prism::WorkspaceId origin) noexcept {
         if (const auto workspace = prism::findWorkspace(origin))
             if (const auto monitor = workspace->m_monitor.lock())
                 pixels = static_cast<int>(std::lround(monitor->m_transformedSize.y * 0.022));
-        renderer.prepareLabels(content.textures(), origin, pixels);
+        renderer.prepareLabels(content.textures(), origin, pixels, core.virtualWorkspace());
     } catch (...) {
     }
 }
@@ -398,8 +406,11 @@ int setWorkspaces(lua_State* state) noexcept {
             workspaces.push_back(lua_tointeger(state, -1));
             lua_pop(state, 1);
         }
-        core.setWorkspaces(std::move(workspaces));
-        content.retain(core.workspaces());
+        std::optional<prism::WorkspaceId> virtualId;
+        if (lua_isinteger(state, 2))
+            virtualId = lua_tointeger(state, 2);
+        core.setWorkspaces(std::move(workspaces), virtualId);
+        content.retain(realWorkspaces());
         requestFrame();
     } catch (...) {
         return pushResult(state, false);
@@ -432,7 +443,7 @@ int begin(lua_State* state) noexcept {
         try {
             const Stopwatch timer;
             renderer.prepareBackdrop();
-            content.refresh(core.workspaces(), lua_tointeger(state, 2));
+            content.refresh(realWorkspaces(), lua_tointeger(state, 2));
             prepareLabels(lua_tointeger(state, 2));
             noteCapture(timer.ns());
         } catch (...) {
@@ -452,7 +463,7 @@ int open(lua_State* state) noexcept {
         try {
             const Stopwatch timer;
             renderer.prepareBackdrop();
-            content.refresh(core.workspaces(), current);
+            content.refresh(realWorkspaces(), current);
             prepareLabels(current);
             noteCapture(timer.ns());
         } catch (...) {
@@ -539,7 +550,7 @@ const char* phaseName(prism::Phase phase) noexcept {
 
 int snapshot(lua_State* state) noexcept {
     const auto current = core.snapshot();
-    lua_createtable(state, 0, 9);
+    lua_createtable(state, 0, 10);
     lua_pushstring(state, phaseName(current.phase));
     lua_setfield(state, -2, "phase");
     lua_pushnumber(state, current.openness);
@@ -554,6 +565,8 @@ int snapshot(lua_State* state) noexcept {
     lua_setfield(state, -2, "originWorkspace");
     lua_pushboolean(state, current.animating);
     lua_setfield(state, -2, "animating");
+    pushWorkspace(state, current.virtualWorkspace);
+    lua_setfield(state, -2, "newWorkspace");
     return 1;
 }
 
@@ -679,7 +692,7 @@ int refresh(lua_State* state) noexcept {
         if (snapshot.phase == prism::Phase::Closed)
             return pushResult(state, false);
         const Stopwatch timer;
-        content.refresh(core.workspaces(), std::nullopt);
+        content.refresh(realWorkspaces(), std::nullopt);
         noteCapture(timer.ns());
         if (snapshot.originWorkspace)
             prepareLabels(*snapshot.originWorkspace);

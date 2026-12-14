@@ -301,7 +301,7 @@ return s.phase" opening
     done
     [[ $submap == prism ]] || fail "the keys submap was not entered while open (got: $submap)"
     printf 'Driver submap while open: %s\n' "$submap"
-    expect_lua 'Driver rotate' "assert(hl.plugin.prism.rotate(1)); return 'ok'" ok
+    expect_lua 'Driver rotate' "assert(hl.plugin.prism.rotate(-1)); return 'ok'" ok
     # Rotation is a spring; wait for it to settle, then the front face is the one turned to.
     for (( i = 0; i < 50; ++i )); do
         [[ $(nested_ctl repl 'return tostring(hl.plugin.prism.snapshot().animating)') == false ]] && break
@@ -392,6 +392,33 @@ return s.phase" opening
     done
     expect_lua 'Drag: folded' "return string.format('%.2f', hl.plugin.prism.snapshot().flatness)" 0.00
     expect_lua 'Drag: close' "_G.drv.reset(); return hl.plugin.prism.snapshot().phase" closed
+
+    # The "+ New workspace" face. Workspace 3 still has its window; the highest is 3, so the
+    # face stands for 4. First a window is dropped on it, then it is clicked.
+    expect_lua 'New: go to workspace 3' "hl.dispatch(hl.dsp.focus({ workspace = 3 })); return tostring(hl.get_active_workspace().id)" 3
+    expect_lua 'New: open' "return tostring(_G.drv.toggle())" true
+    wait_phase open
+    expect_lua 'New: the face is offered' "return tostring(hl.plugin.prism.snapshot().newWorkspace)" 4
+    expect_lua 'New: pick up the window' "local p = hl.plugin.prism; assert(p.pointerPress(0.5, 0.5)); return tostring(p.pointerMove(0.56, 0.5))" true
+    wait_still
+    expect_lua 'New: drop it on the plus' "local p = hl.plugin.prism; local c = assert(p.faceCentre(4), 'no plus in the row'); p.pointerMove(c.x, c.y); return tostring(p.pointerRelease(c.x, c.y))" true
+    for (( i = 0; i < 50; ++i )); do
+        [[ $(count_on 4) == 1 && $(nested_ctl repl 'return tostring(hl.plugin.prism.snapshot().newWorkspace)') == 5 ]] && break
+        /usr/bin/sleep 0.1
+    done
+    [[ $(count_on 4) == 1 ]] || fail "the window dropped on the plus is not on workspace 4"
+    expect_lua 'New: you stay where you were' "return tostring(hl.get_active_workspace().id)" 3
+    expect_lua 'New: the plus moved on' "return tostring(hl.plugin.prism.snapshot().newWorkspace)" 5
+    wait_still
+    expect_lua 'New: turn to the plus' "local p = hl.plugin.prism; assert(p.rotate(2)); return 'ok'" ok
+    wait_still
+    expect_lua 'New: click it' "return tostring(hl.plugin.prism.pointerClick(0.5, 0.5))" true
+    wait_phase closed
+    for (( i = 0; i < 30; ++i )); do
+        [[ $(nested_ctl repl 'return tostring(hl.get_active_workspace().id)') == 5 ]] && break
+        /usr/bin/sleep 0.1
+    done
+    expect_lua 'New: you are on the new workspace' "return tostring(hl.get_active_workspace().id)" 5
 }
 
 # The auto-load path of the real config: opted in by a flag file, loaded from Lua. This is
@@ -441,6 +468,15 @@ test_reorder() {
     printf 'Reorder swap: windows now on %s\n' "$places"
     expect_lua 'Reorder: the view follows the workspace' "return tostring(hl.get_active_workspace().id)" 1
     expect_lua 'Reorder: no spare id left' "local n = 0; for _, w in ipairs(hl.get_workspaces()) do if w.id > 10 then n = n + 1 end end; return tostring(n)" 0
+}
+
+wait_still() {
+    local i
+    for (( i = 0; i < 50; ++i )); do
+        [[ $(nested_ctl repl 'return tostring(hl.plugin.prism.snapshot().animating)') == false ]] && return 0
+        /usr/bin/sleep 0.1
+    done
+    fail 'Prism did not stop moving'
 }
 
 alive() { expect_lua "Alive after $1" 'return 6 * 7' 42 >/dev/null; }
