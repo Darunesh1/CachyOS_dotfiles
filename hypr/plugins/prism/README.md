@@ -18,6 +18,7 @@ hypr/plugins/prism/tests/nested.sh --check
 hypr/plugins/prism/tests/nested.sh --lifecycle --cycles 20
 hypr/plugins/prism/tests/nested.sh --gesture
 hypr/plugins/prism/tests/nested.sh --driver      # the Lua driver the real config uses
+hypr/plugins/prism/tests/nested.sh --live        # a hidden video-like window keeps moving on its face
 hypr/plugins/prism/tests/nested.sh --safety      # abuse while open
 hypr/plugins/prism/tests/nested.sh --stress      # 100 real-time cycles, memory and timing
 hypr/plugins/prism/tests/nested.sh --screenshot /tmp/prism.png --windows
@@ -61,7 +62,11 @@ rm    ~/.config/hypr/prism-native     # back to the Quickshell Prism
 | Swipe | 3 fingers up opens, sideways turns, down closes (see above) |
 | Keys | arrows, SHIFT + Left/Right, Enter, Esc |
 
-**Power tiers** (`hl.plugin.prism.setQuality`, chosen in `prism_native.lua` when the cube opens): **full** (wallpaper, shadows, 0.75 pictures) in Balanced and Performance; **lite** (plain gradient, no shadows, 0.4 pictures, the wallpaper texture freed) in Power Saving and in Game Mode. The signal is two files: `$XDG_RUNTIME_DIR/game-mode/active` (Game Mode, existing) and `$XDG_RUNTIME_DIR/prism/power-saver` (written by `hypr/scripts/power/hypr-profile.sh`). Downside: a profile changed by anything else is not seen, and the flag is gone after a reboot while power-profiles-daemon may still be in power-saver (the audit row "prism power tier" warns about that).
+**Live faces** (`live.cpp`). While the cube is open, a face is redrawn only when one of its windows draws something, into the same GPU buffer. Hyprland suspends windows on hidden workspaces and sends them no frame events, so the plugin lifts both for the faces on screen and hands the rule back to Hyprland when the cube closes. Still windows cost nothing. While it is open, a video on another workspace keeps decoding, which costs battery. Lite does not do this: its faces stay as they were at open.
+
+**Switching underneath.** Lua focuses the chosen workspace as soon as the close starts and ends the workspace fade (`warpWorkspaces`), and over the last 15 % of the close the cube fades into the real screen when both show the same workspace (`handOver`). Before, you saw the chosen face, then the old workspace, then a fade.
+
+**Power tiers** (`hl.plugin.prism.setQuality`, chosen in `prism_native.lua` when the cube opens): **full** (wallpaper, shadows, 0.75 pictures) in Balanced and Performance; **lite** (plain gradient, no shadows, 0.4 pictures, faces not live, the wallpaper texture freed) in Power Saving and in Game Mode. The signal is two files: `$XDG_RUNTIME_DIR/game-mode/active` (Game Mode, existing) and `$XDG_RUNTIME_DIR/prism/power-saver` (written by `hypr/scripts/power/hypr-profile.sh`). Downside: a profile changed by anything else is not seen, and the flag is gone after a reboot while power-profiles-daemon may still be in power-saver (the audit row "prism power tier" warns about that).
 
 **Not done / not verified:** rounded corners (the compositor's mesh path cannot round a perspective quad; the outline and shadow carry the look instead); workspace names (Hyprland keeps them private, so the number is shown); real clicks, scrolls, drags and touchpad feel. Drag picks the window from the picture taken at open (window positions are recorded at capture), so a window that moved since is picked by its old place until the next capture; with more than 8 workspaces the faces of the flat row get very small. The nested test cannot make the compositor deliver pointer events, so `hl.plugin.prism.pointerClick/pointerScroll/pointerPress/pointerMove/pointerRelease` drive the same routers from Lua (the nested test really drags a window to another workspace and reads the window counts back) (that proves the logic, not Hyprland's event path); `renderDiagnostics().clicksOwned` and `swipesOwned` count what the live listeners took. `./install.sh --check` has a "prism native plugin" row: it says "off", or warns when you are opted in but the build is missing or was made for another Hyprland (a mismatched plugin refuses to load and Quickshell takes over until it is rebuilt).
 
@@ -70,7 +75,7 @@ rm    ~/.config/hypr/prism-native     # back to the Quickshell Prism
 | gate | result |
 |---|---|
 | faces show real window content | red/green/blue windows on workspaces 1 to 3; screenshot has them on the faces (colour gate) |
-| front face is never stale | the starting workspace is re-captured at every open; others are reused for 2 s unless a window event invalidated them |
+| faces are never stale | the starting workspace is re-captured at every open; shown faces are redrawn when their windows draw (2026-12-14: 10 redraws in 2 s for a window changing 5 times a second, 0 for still windows, one redraw at most 0.3 ms of CPU) |
 | turn then Enter at once | chooses the face being turned to (unit test, fails without the fix) |
 | driver | swipe, keys submap, rotate, close lands on the chosen workspace, reset |
 | safety | new window while open, workspace leaves the list, reset mid-animation, 40 fast cycles, unload while open: all pass, repeated |
@@ -85,13 +90,15 @@ Timings are the plugin's CPU time per frame, **not GPU time**, and the nested co
 - **Physical touchpad feel and 60 FPS on the real iGPU.** Only a live trial can say.
 - **Session lock and monitor unplug while open.** The code resets the overview and drops its pictures, but the nested instance has one output and no lock screen, so neither path has been exercised.
 - **A plugin built for another Hyprland**: the audit row's mismatch branch is written but untested (the matching and not-built branches were tested).
-- Pictures of a hidden workspace can be up to 2 s old if a client repaints without any window event.
+- **A real video on the real iGPU**: the test uses a terminal changing colour at 5 Hz. Whether your browser resumes a video when its window is woken only your screen can show.
+- **GPU time of live redraws**: only the plugin's CPU time is measured.
 
 ## Traps found
 
 1. `-fvisibility=hidden` gives the plugin its own null copy of Hyprland's `inline` globals (`g_pSessionLockManager`, `g_pHyprRenderer`); every render hook then saw a locked session. Do not set it. `-fno-gnu-unique` stays so unload works.
 2. `g_pHyprRenderer->glBackend().lock()` aborts the compositor: it is a weak pointer over a unique pointer. Use `valid()` and `->`.
 3. `monitor.layoutChanged` also fires when a window opens; resetting on it closed the cube under the user's hands.
-4. Capture (`content.cpp`) cannot run inside the render pass; it runs from the Lua callbacks (`begin`, `open`).
+4. Capture (`content.cpp`) cannot run inside the render pass; it runs from the Lua callbacks (`begin`, `open`) and from the job `LiveFaces` queues after a commit (`doLaterLock`).
+5. A test that swipes down right after turning picks the face in view, not the one being turned to: wait for the turn to settle.
 
 See [issue #22](https://github.com/Darunesh1/CachyOS_dotfiles/issues/22) and [ADR 0008](../../../decisions/0008-build-prism-as-opt-in-hyprland-plugin.md).
