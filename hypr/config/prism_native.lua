@@ -233,10 +233,27 @@ end)
 local WATCHDOG_MS = 120000
 local watching = false
 
+-- A cube that is open but not on screen still takes every click and key, so the desktop looks
+-- dead. Whatever the cause, if not one frame of it has been drawn this long after opening, it
+-- is closed again.
+local UNSEEN_MS = 1000
+local unseen = nil -- { drawn = frames drawn before this opening, ms = time since }
+
+local function opening(p)
+    unseen = { drawn = p.renderDiagnostics().drawn, ms = 0 }
+end
+
 local function watch()
     if watching then return end
     watching = true
     local since, last_phase = 0, nil
+
+    local function give_up(p, why)
+        p.reset()
+        watching, unseen = false, nil
+        leave_keys()
+        hl.notification.create({ text = why, timeout = 4000 })
+    end
 
     local function tick()
         local p = plugin()
@@ -249,6 +266,7 @@ local function watch()
         if s.phase == "closed" then
             local chosen = p.takeSelection()
             watching = false
+            unseen = nil
             leave_keys()
             -- Usually done already, when the close started.
             go_to(p, chosen)
@@ -284,11 +302,18 @@ local function watch()
         local delay = s.animating and 30 or 100
         since = since + delay
         if since >= WATCHDOG_MS then
-            p.reset()
-            watching = false
-            leave_keys()
-            hl.notification.create({ text = "Prism was stuck and was reset", timeout = 4000 })
+            give_up(p, "Prism was stuck and was reset")
             return
+        end
+        if unseen then
+            unseen.ms = unseen.ms + delay
+            if unseen.ms >= UNSEEN_MS then
+                if p.renderDiagnostics().drawn == unseen.drawn then
+                    give_up(p, "Prism could not be drawn and was closed")
+                    return
+                end
+                unseen = nil
+            end
         end
         hl.timer(tick, { type = "oneshot", timeout = delay })
     end
@@ -321,6 +346,7 @@ function M.gesture(dir)
             if not cur then return false end
             last_t, vy = nil, 0
             apply_quality()
+            if p.snapshot().phase == "closed" then opening(p) end
             if not (p.setWorkspaces(workspace_ids()) and p.begin(dir, cur)) then return false end
             active = true
             feed(e)
@@ -353,6 +379,7 @@ function M.toggle()
         if not cur then return true end
         apply_quality()
         p.setWorkspaces(workspace_ids())
+        opening(p)
         p.open(cur)
     else
         p.close(true)
@@ -368,6 +395,7 @@ function M.reset()
     if p then p.reset() end
     watching = false
     moved = false
+    unseen = nil
     leave_keys()
 end
 

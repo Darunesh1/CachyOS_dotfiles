@@ -500,6 +500,21 @@ return s.phase" opening
     expect_lua 'Escape elsewhere: focus stays on 3' "$active" 3
 
     expect_lua 'Turn round: reset' "_G.drv.reset(); return hl.plugin.prism.snapshot().phase" closed
+
+    # A cube that is never drawn must not keep the input, whatever the reason. The counter of
+    # drawn frames is faked to stand still, which is what an unseen cube looks like.
+    expect_lua 'Unseen: no frame is ever drawn' "local p = hl.plugin.prism; _G.real = p.renderDiagnostics; p.renderDiagnostics = function() return { drawn = 0 } end; return tostring(p.renderDiagnostics().drawn)" 0
+    expect_lua 'Unseen: open' "return tostring(_G.drv.toggle())" true
+    /usr/bin/sleep 2.5
+    expect_lua 'Unseen: Prism let go' "return hl.plugin.prism.snapshot().phase" closed
+    [[ -z $(nested_ctl submap | /usr/bin/grep -x prism) ]] || fail 'the keys are still held by Prism'
+    expect_lua 'Unseen: counter restored' "hl.plugin.prism.renderDiagnostics = _G.real; return 'ok'" ok
+
+    # A cube that is drawn stays open.
+    expect_lua 'Seen: open' "return tostring(_G.drv.toggle())" true
+    /usr/bin/sleep 2.5
+    expect_lua 'Seen: still open' "return hl.plugin.prism.snapshot().phase" open
+    expect_lua 'Seen: reset' "_G.drv.reset(); return hl.plugin.prism.snapshot().phase" closed
 }
 
 # The auto-load path of the real config: opted in by a flag file, loaded from Lua. This is
