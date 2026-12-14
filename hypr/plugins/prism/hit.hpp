@@ -53,4 +53,20 @@ struct Hit {
     return std::nullopt;
 }
 
+// How far below a face its label reaches, as a fraction of the output's height.
+inline constexpr double labelStrip = 0.06;
+
+// The workspace whose label strip is under a point.
+[[nodiscard]] inline std::optional<WorkspaceId> labelHit(std::span<const WorkspaceId> workspaces, double position,
+                                                         double openness, double x, double y, double flatness = 0) {
+    const auto faces = projectFaces(workspaces, position, openness, flatness);
+    for (auto it = faces.rbegin(); it != faces.rend(); ++it) {
+        const auto left = it->point(0, 1), right = it->point(1, 1);
+        const double bottom = std::max(left.y, right.y);
+        if (x >= left.x && x <= right.x && y > bottom && y <= bottom + labelStrip)
+            return it->workspace;
+    }
+    return std::nullopt;
+}
+
 } // namespace prism

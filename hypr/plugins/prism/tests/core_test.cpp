@@ -264,7 +264,20 @@ void testNewWorkspaceFace() {
     check(core.takeSelection() == 2, "choosing the new face did not select it");
 }
 
+// A reorder renumbers: the set of ids stays, so the state that names one must follow it.
+void testRemapAfterReorder() {
+    Core core;
+    core.setWorkspaces({1, 2, 3});
+    check(core.open(3), "open rejected");
+    settle(core);
+    core.remap({{3, 1}, {1, 2}, {2, 3}});
+    check(core.snapshot().originWorkspace == 1, "the workspace you are on kept its old number");
+    core.remap({});
+    check(core.snapshot().originWorkspace == 1, "an empty remap changed something");
+}
+
 int main() {
+    testRemapAfterReorder();
     testNewWorkspaceFace();
     testFlatRowForDragging();
     testVerticalTrackingAndCommit();

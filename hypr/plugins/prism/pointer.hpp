@@ -3,6 +3,7 @@
 #include "core.hpp"
 #include "hit.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -16,6 +17,12 @@ struct Drop {
     WorkspaceId workspace;
 };
 
+// A workspace to move: it takes the place of `to` in the list (the numbers stay, the contents move).
+struct Reorder {
+    WorkspaceId from;
+    WorkspaceId to;
+};
+
 // Mouse and touchpad clicks, scrolling and window dragging while the cube is open (the same
 // split as swipe.hpp: pure logic, no compositor types, tested in tests/pointer_test.cpp).
 //
@@ -25,6 +32,8 @@ struct Drop {
 //   scroll                 turn one face per step
 //   drag a window          the cube unfolds into a flat row; drop on another workspace to move
 //                          the window there; drop anywhere else to cancel
+//   drag a label or an     the same row; drop on another workspace to take its place
+//   empty part of a face
 //
 // A click is acted on at RELEASE, so a drag can start from the same press. Every event of an
 // owned click is swallowed (press and release), so the application underneath never sees half
@@ -55,13 +64,21 @@ public:
         dragging_ = false;
         candidate_.reset();
         drop_.reset();
-        if (pressed_ && finder_) {
-            const auto hit = hitTest(core.workspaces(), snapshot.facePosition, snapshot.openness, x, y, snapshot.flatness);
-            if (hit)
-                if (const auto window = finder_(hit->workspace, hit->uv.u, hit->uv.v))
-                    candidate_ = Candidate{hit->workspace, *window};
-        }
-        return pressed_;
+        reorder_.reset();
+        if (!pressed_)
+            return false;
+        const auto hit = hitTest(core.workspaces(), snapshot.facePosition, snapshot.openness, x, y, snapshot.flatness);
+        if (hit && finder_)
+            if (const auto window = finder_(hit->workspace, hit->uv.u, hit->uv.v)) {
+                candidate_ = Candidate{hit->workspace, *window, false};
+                return true;
+            }
+        // No window there: the workspace itself can be dragged, if there is one to swap with.
+        const auto under = faceAt(core, x, y);
+        const auto real = core.workspaces().size() - (core.virtualWorkspace() ? 1 : 0);
+        if (under && under != core.virtualWorkspace() && real > 1)
+            candidate_ = Candidate{*under, WindowRect{0, 0, 0, 1, 1}, true};
+        return true;
     }
 
     // The cursor moved. True when a frame should be drawn (a drag is in progress).
@@ -74,15 +91,22 @@ public:
             cancelDrag(core);
             return false;
         }
-        if (candidate_ && !dragging_ && std::hypot(x - pressX_, y - pressY_) > dragSlop) {
+        // The dragged workspace can go away under the cursor (its last window closed).
+        // Its number can also stay on screen as the "+" face.
+        if (candidate_ && (std::ranges::find(core.workspaces(), candidate_->workspace) == core.workspaces().end() ||
+                           candidate_->workspace == core.virtualWorkspace())) {
+            cancelDrag(core);
+            candidate_.reset();
+        }
+        // A workspace drag waits for the whole click slop: a jittery click must stay a click.
+        if (candidate_ && !dragging_ &&
+            std::hypot(x - pressX_, y - pressY_) > (candidate_->whole ? clickSlop : dragSlop)) {
             dragging_ = true;
             core.setFlat(true);
         }
         if (!dragging_)
             return false;
-        const auto snapshot = core.snapshot();
-        const auto hit = hitTest(core.workspaces(), snapshot.facePosition, snapshot.openness, x, y, snapshot.flatness);
-        hover_ = hit && hit->workspace != candidate_->workspace ? std::optional{hit->workspace} : std::nullopt;
+        hover_ = target(core, x, y);
         return true;
     }
 
@@ -93,11 +117,13 @@ public:
         const auto snapshot = core.snapshot();
         if (dragging_) {
             // Where the faces are NOW decides the target: the row may still be unfolding.
-            const auto hit = snapshot.phase == Phase::Open
-                ? hitTest(core.workspaces(), snapshot.facePosition, snapshot.openness, x, y, snapshot.flatness)
-                : std::nullopt;
-            if (hit && candidate_ && hit->workspace != candidate_->workspace)
-                drop_ = Drop{candidate_->window.id, hit->workspace};
+            const auto to = snapshot.phase == Phase::Open ? target(core, x, y) : std::nullopt;
+            if (to && candidate_) {
+                if (candidate_->whole)
+                    reorder_ = Reorder{candidate_->workspace, *to};
+                else
+                    drop_ = Drop{candidate_->window.id, *to};
+            }
             endDrag(core);
             return true;
         }
@@ -106,13 +132,13 @@ public:
             return true;
         if (snapshot.phase != Phase::Open)
             return true;
-        const auto hit = hitTest(core.workspaces(), snapshot.facePosition, snapshot.openness, x, y, snapshot.flatness);
-        if (!hit) {
+        const auto under = faceAt(core, x, y);
+        if (!under) {
             core.close(false);
-        } else if (hit->workspace == core.targetFront()) {
+        } else if (under == core.targetFront()) {
             core.close(true);
         } else {
-            core.rotateTo(hit->workspace);
+            core.rotateTo(*under);
         }
         return true;
     }
@@ -128,6 +154,12 @@ public:
     [[nodiscard]] std::optional<Drop> takeDrop() {
         auto out = drop_;
         drop_.reset();
+        return out;
+    }
+
+    [[nodiscard]] std::optional<Reorder> takeReorder() {
+        auto out = reorder_;
+        reorder_.reset();
         return out;
     }
 
@@ -157,6 +189,7 @@ public:
         candidate_.reset();
         hover_.reset();
         drop_.reset();
+        reorder_.reset();
         accumulated_ = 0;
     }
 
@@ -172,7 +205,27 @@ private:
     struct Candidate {
         WorkspaceId workspace;
         WindowRect window;
+        bool whole; // the workspace itself, not a window on it
     };
+
+    // The workspace at a point: its face, or the label strip under it.
+    static std::optional<WorkspaceId> faceAt(const Core& core, double x, double y) {
+        const auto s = core.snapshot();
+        if (const auto hit = hitTest(core.workspaces(), s.facePosition, s.openness, x, y, s.flatness))
+            return hit->workspace;
+        return labelHit(core.workspaces(), s.facePosition, s.openness, x, y, s.flatness);
+    }
+
+    // Where the thing being dragged would land, or nothing. A window may go to the "+" face;
+    // a workspace may not.
+    std::optional<WorkspaceId> target(const Core& core, double x, double y) const {
+        const auto under = faceAt(core, x, y);
+        if (!under || !candidate_ || *under == candidate_->workspace)
+            return std::nullopt;
+        if (candidate_->whole && under == core.virtualWorkspace())
+            return std::nullopt;
+        return under;
+    }
 
     void endDrag(Core& core) {
         dragging_ = false;
@@ -188,6 +241,7 @@ private:
     std::optional<Candidate> candidate_;
     std::optional<WorkspaceId> hover_;
     std::optional<Drop> drop_;
+    std::optional<Reorder> reorder_;
     double accumulated_ = 0;
     std::uint32_t lastRotateMs_ = 0;
 };

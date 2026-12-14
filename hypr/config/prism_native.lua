@@ -107,6 +107,75 @@ local function active_id()
     return w and w.id or nil
 end
 
+-- ── Reorder ─────────────────────────────────────────────────────────────────
+-- Which number each moved workspace gets when `from` takes the place of `to`. The numbers
+-- themselves stay (with 1, 2, 5 they stay 1, 2, 5); the contents move. {{old, new}, ...}.
+local function permutation(ids, from, to)
+    local i, j
+    for k, id in ipairs(ids) do
+        if id == from then i = k end
+        if id == to then j = k end
+    end
+    local moves = {}
+    if not i or not j or i == j then return moves end
+    local order = { table.unpack(ids) }
+    table.remove(order, i)
+    table.insert(order, j, from)
+    for k, old in ipairs(order) do
+        if old ~= ids[k] then moves[#moves + 1] = { old, ids[k] } end
+    end
+    return moves
+end
+M.permutation = permutation
+
+local function renumber(id, new)
+    local ok, r = pcall(function()
+        return hl.dispatch(hl.dsp.workspace.change_id({ workspace = id, id = new }))
+    end)
+    return ok and not (type(r) == "table" and r.ok == false)
+end
+
+-- Every moved workspace goes to a spare number first, because a number in use is refused
+-- ("ID is taken"). If any step fails, or the numbers do not read back as before, the steps
+-- already done are undone.
+local function apply_reorder(p, from, to)
+    local ids = workspace_ids()
+    local moves = permutation(ids, from, to)
+    if #moves == 0 then return end
+    local spare, steps = ids[#ids] + 100, {}
+    for k, m in ipairs(moves) do
+        steps[k] = { m[1], spare + k }
+        steps[#moves + k] = { spare + k, m[2] }
+    end
+    local done = 0
+    for _, step in ipairs(steps) do
+        if not renumber(step[1], step[2]) then break end
+        done = done + 1
+    end
+    if done == #steps and table.concat(workspace_ids(), ",") == table.concat(ids, ",") then
+        p.remap(moves, to)
+        return
+    end
+    for k = done, 1, -1 do renumber(steps[k][2], steps[k][1]) end
+    hl.notification.create({ text = "Prism could not reorder the workspaces", timeout = 4000 })
+end
+
+-- SHIFT+Left/Right: the front workspace moves one place. No wrap at the ends.
+local function shift(delta)
+    local p = plugin()
+    if not p or not p.remap then return end
+    local s = p.snapshot()
+    if s.phase ~= "open" then return end
+    local ids = workspace_ids()
+    for k, id in ipairs(ids) do
+        if id == s.targetWorkspace and ids[k + delta] then
+            apply_reorder(p, id, ids[k + delta])
+            return
+        end
+    end
+end
+M.shift = shift
+
 -- ── Keys while the cube is open ─────────────────────────────────────────────
 -- A submap, so arrow keys do not leak into the app underneath. Escape and the
 -- watchdog below always leave it: a stuck submap would eat your keyboard.
@@ -125,6 +194,8 @@ local function leave_keys()
 end
 
 hl.define_submap("prism", function()
+    hl.bind("SHIFT + Right", function() shift(1) end)
+    hl.bind("SHIFT + Left",  function() shift(-1) end)
     hl.bind("Right",    function() local p = plugin(); if p then p.rotate(1) end end)
     hl.bind("Left",     function() local p = plugin(); if p then p.rotate(-1) end end)
     hl.bind("Return",   function() local p = plugin(); if p then p.close(true) end end)
@@ -189,6 +260,9 @@ local function watch()
                 end
             end, { type = "oneshot", timeout = 250 })
         end
+        -- A workspace dropped on another. (The check: a plugin built before this existed.)
+        local reorder = p.takeReorder and p.takeReorder()
+        if reorder then apply_reorder(p, reorder.from, reorder.to) end
         if s.phase ~= last_phase then last_phase, since = s.phase, 0 end
         local delay = s.animating and 30 or 100
         since = since + delay

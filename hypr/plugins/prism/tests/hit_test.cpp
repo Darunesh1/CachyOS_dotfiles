@@ -79,6 +79,15 @@ int main() {
     hit = hitTest(ids, 1, 0, 0.2, 0.9);
     check(hit && hit->workspace == 9, "a closed overview should be one face filling the output");
 
+    // The label strip under a face belongs to that face: a workspace can be picked up by it.
+    for (const auto& face : projectFaces(ids, 0, 1, 1)) {
+        const auto bottom = face.point(0.5, 1);
+        const auto label = prism::labelHit(ids, 0, 1, bottom.x, bottom.y + 0.03, 1);
+        check(label == face.workspace, "the strip under a face did not belong to it");
+        check(!prism::labelHit(ids, 0, 1, bottom.x, bottom.y + 0.2, 1), "a point far below a face hit its label");
+        check(!prism::labelHit(ids, 0, 1, bottom.x, bottom.y - 0.05, 1), "a point on a face counted as its label");
+    }
+
     // Bad input must not produce a hit.
     check(!hitTest({}, 0, 1, 0.5, 0.5), "no workspaces produced a hit");
     check(!hitTest(ids, std::nan(""), 1, 0.5, 0.5), "a non-finite position produced a hit");

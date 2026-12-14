@@ -73,6 +73,7 @@ prism::PointerRouter pointerRouter;
 std::set<std::uint32_t> swallowedButtons;
 std::uint64_t clicksOwned = 0;
 std::optional<prism::Drop> pendingDrop; // a window dropped on a workspace, until Lua moves it
+std::optional<prism::Reorder> pendingReorder; // a workspace dropped on another, until Lua renumbers
 std::uint32_t lastSwipeMs = 0;
 std::uint64_t swipesOwned = 0;
 CHyprSignalListener renderListener;
@@ -111,6 +112,7 @@ void resetAll() noexcept {
         pointerRouter.reset();
         swallowedButtons.clear();
         pendingDrop.reset();
+        pendingReorder.reset();
         content.clear();
         lastFrame = {};
     } catch (...) {
@@ -250,6 +252,8 @@ void installPointer() {
                     ++clicksOwned;
                     if (const auto drop = pointerRouter.takeDrop())
                         pendingDrop = drop;
+                    if (const auto reorder = pointerRouter.takeReorder())
+                        pendingReorder = reorder;
                     lastFrame = {};
                     requestFrame();
                 } else {
@@ -550,7 +554,7 @@ const char* phaseName(prism::Phase phase) noexcept {
 
 int snapshot(lua_State* state) noexcept {
     const auto current = core.snapshot();
-    lua_createtable(state, 0, 10);
+    lua_createtable(state, 0, 11);
     lua_pushstring(state, phaseName(current.phase));
     lua_setfield(state, -2, "phase");
     lua_pushnumber(state, current.openness);
@@ -565,6 +569,8 @@ int snapshot(lua_State* state) noexcept {
     lua_setfield(state, -2, "originWorkspace");
     lua_pushboolean(state, current.animating);
     lua_setfield(state, -2, "animating");
+    pushWorkspace(state, core.targetFront());
+    lua_setfield(state, -2, "targetWorkspace");
     pushWorkspace(state, current.virtualWorkspace);
     lua_setfield(state, -2, "newWorkspace");
     return 1;
@@ -685,6 +691,65 @@ int takeDrop(lua_State* state) noexcept {
     return 1;
 }
 
+// The workspace dropped on another, once: { from = N, to = M }, or nil. Lua renumbers.
+int takeReorder(lua_State* state) noexcept {
+    if (!pendingReorder) {
+        lua_pushnil(state);
+        return 1;
+    }
+    const auto reorder = *pendingReorder;
+    pendingReorder.reset();
+    lua_createtable(state, 0, 2);
+    lua_pushinteger(state, static_cast<lua_Integer>(reorder.from));
+    lua_setfield(state, -2, "from");
+    lua_pushinteger(state, static_cast<lua_Integer>(reorder.to));
+    lua_setfield(state, -2, "to");
+    return 1;
+}
+
+// After Lua renumbered the workspaces: remap({ {old, new}, ... }, front). The pictures and
+// labels are keyed by number, so all are taken again; the cube turns to `front`.
+int remap(lua_State* state) noexcept {
+    if (!lua_istable(state, 1) || !lua_checkstack(state, 2))
+        return pushResult(state, false);
+    try {
+        std::vector<std::pair<prism::WorkspaceId, prism::WorkspaceId>> moves;
+        const auto count = lua_rawlen(state, 1);
+        if (count > 64)
+            return pushResult(state, false);
+        for (std::size_t i = 0; i < count; ++i) {
+            lua_rawgeti(state, 1, static_cast<lua_Integer>(i + 1));
+            if (!lua_istable(state, -1)) {
+                lua_pop(state, 1);
+                return pushResult(state, false);
+            }
+            lua_rawgeti(state, -1, 1);
+            lua_rawgeti(state, -2, 2);
+            const bool valid = lua_isinteger(state, -2) && lua_isinteger(state, -1);
+            if (valid)
+                moves.emplace_back(lua_tointeger(state, -2), lua_tointeger(state, -1));
+            lua_pop(state, 3);
+            if (!valid)
+                return pushResult(state, false);
+        }
+        core.remap(moves);
+        content.clear();
+        const auto snapshot = core.snapshot();
+        if (snapshot.phase != prism::Phase::Closed) {
+            content.refresh(realWorkspaces(), std::nullopt);
+            if (snapshot.originWorkspace)
+                prepareLabels(*snapshot.originWorkspace);
+        }
+        if (lua_isinteger(state, 2))
+            core.rotateTo(lua_tointeger(state, 2));
+        requestFrame();
+        return pushResult(state, true);
+    } catch (...) {
+        content.clear();
+        return pushResult(state, false);
+    }
+}
+
 // Re-captures what changed while the cube is open (after a window was moved).
 int refresh(lua_State* state) noexcept {
     try {
@@ -704,18 +769,21 @@ int refresh(lua_State* state) noexcept {
     }
 }
 
-// Test hook: where workspace N's face is centred right now (output fractions), or nil when it is
-// not on screen. Lets the nested test aim a drop at a workspace without redoing the projection.
+// Test hook: where a point (u, v; the centre unless given) of workspace N's face is right now
+// (output fractions), or nil when it is not on screen. Lets the nested test aim a drop at a workspace without redoing the projection.
 int faceCentre(lua_State* state) noexcept {
     if (!lua_isinteger(state, 1)) {
         lua_pushnil(state);
         return 1;
     }
     const auto id = lua_tointeger(state, 1);
+    double u = 0.5, v = 0.5;
+    readFiniteNumber(state, 2, u);
+    readFiniteNumber(state, 3, v);
     const auto snapshot = core.snapshot();
     for (const auto& face : prism::projectFaces(core.workspaces(), snapshot.facePosition, snapshot.openness, snapshot.flatness)) {
         if (face.workspace == id) {
-            const auto p = face.point(0.5, 0.5);
+            const auto p = face.point(u, v);
             lua_createtable(state, 0, 2);
             lua_pushnumber(state, p.x);
             lua_setfield(state, -2, "x");
@@ -752,6 +820,8 @@ int pointerRelease(lua_State* state) noexcept {
     const bool owned = pointerRouter.release(core, x, y);
     if (const auto drop = pointerRouter.takeDrop())
         pendingDrop = drop;
+    if (const auto reorder = pointerRouter.takeReorder())
+        pendingReorder = reorder;
     requestFrame();
     return pushResult(state, owned);
 }
@@ -762,6 +832,7 @@ int reset(lua_State* state) noexcept {
     pointerRouter.reset();
     swallowedButtons.clear();
     pendingDrop.reset();
+    pendingReorder.reset();
     lastFrame = {};
     requestFrame();
     return pushResult(state, true);
@@ -795,6 +866,8 @@ constexpr std::array luaBindings{
     LuaBinding{"pointerMove", pointerMove},
     LuaBinding{"pointerRelease", pointerRelease},
     LuaBinding{"takeDrop", takeDrop},
+    LuaBinding{"takeReorder", takeReorder},
+    LuaBinding{"remap", remap},
     LuaBinding{"faceCentre", faceCentre},
     LuaBinding{"refresh", refresh},
     LuaBinding{"pointerScroll", pointerScroll},

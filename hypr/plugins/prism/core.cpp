@@ -118,6 +118,23 @@ void Core::setWorkspaces(std::vector<WorkspaceId> workspaces, std::optional<Work
     }
 }
 
+void Core::remap(const std::vector<std::pair<WorkspaceId, WorkspaceId>>& oldToNew) {
+    const auto apply = [&](std::optional<WorkspaceId>& workspace) {
+        if (!workspace)
+            return;
+        for (const auto& [before, after] : oldToNew)
+            if (*workspace == before) {
+                workspace = after;
+                return;
+            }
+    };
+    apply(originWorkspace_);
+    apply(selection_);
+    apply(pendingSelection_);
+    if (gesture_)
+        apply(gesture_->returnSelection);
+}
+
 const std::vector<WorkspaceId>& Core::workspaces() const {
     return workspaces_;
 }

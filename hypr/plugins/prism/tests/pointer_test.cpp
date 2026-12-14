@@ -207,9 +207,125 @@ void testDragCancels() {
     router.release(core, 0.56, 0.5);
 }
 
+// A small window in the left part of each picture: the rest of the face is empty.
+std::optional<prism::WindowRect> leftWindow(prism::WorkspaceId workspace, double u, double v) {
+    if (u > 0.3)
+        return std::nullopt;
+    static_cast<void>(v);
+    return prism::WindowRect{static_cast<std::uint64_t>(100 + workspace), 0, 0, 0.3, 1};
+}
+
+// The strip under a face where its label is drawn.
+prism::ProjectedPoint labelPoint(const Core& core, prism::WorkspaceId id) {
+    const auto s = core.snapshot();
+    for (const auto& f : prism::projectFaces(core.workspaces(), s.facePosition, s.openness, s.flatness))
+        if (f.workspace == id) {
+            const auto p = f.point(0.5, 1);
+            return {p.x, p.y + 0.03};
+        }
+    check(false, "workspace missing");
+    return {};
+}
+
+// Press at a point, move past the slop, drop on `target` in the unfolded row.
+void dragTo(PointerRouter& router, Core& core, double x, double y, prism::WorkspaceId target) {
+    router.press(core, x, y);
+    router.move(core, x + 0.05, y);
+    settle(core);
+    const auto p = rowCentre(core, target);
+    router.move(core, p.x, p.y);
+    router.release(core, p.x, p.y);
+    settle(core);
+}
+
+void testDragReordersAWorkspace() {
+    PointerRouter router;
+    router.setWindowFinder(leftWindow);
+    auto core = openCube({1, 2, 3}, 3);
+    core.setWorkspaces({1, 2, 3}, 4);
+
+    // An empty part of the face picks up the whole workspace.
+    router.press(core, 0.6, 0.5);
+    check(router.move(core, 0.65, 0.5) && router.dragging(), "an empty part of a face did not start a drag");
+    settle(core);
+    check(core.snapshot().flatness == 1, "the cube did not unfold for a workspace drag");
+    const auto view = router.dragView();
+    check(view && view->source == 3 && view->window.w == 1 && view->window.h == 1, "the whole face is not the thing dragged");
+    const auto first = rowCentre(core, 1);
+    router.move(core, first.x, first.y);
+    router.release(core, first.x, first.y);
+    auto reorder = router.takeReorder();
+    check(reorder && reorder->from == 3 && reorder->to == 1, "dropping 3 on 1 did not ask for that reorder");
+    check(!router.takeDrop() && !router.takeReorder(), "a reorder also moved a window, or was delivered twice");
+    settle(core);
+
+    // The label under the face picks it up too.
+    const auto label = labelPoint(core, 3);
+    dragTo(router, core, label.x, label.y, 2);
+    reorder = router.takeReorder();
+    check(reorder && reorder->from == 3 && reorder->to == 2, "dragging the label did not reorder");
+
+    // A window keeps priority.
+    const auto faces = prism::projectFaces(core.workspaces(), core.snapshot().facePosition, 1);
+    const auto onWindow = faces.back().point(0.1, 0.5);
+    dragTo(router, core, onWindow.x, onWindow.y, 1);
+    check(router.takeDrop() && !router.takeReorder(), "a press on a window did not drag the window");
+
+    // Nothing to do: on itself, on the "+" face, on the backdrop.
+    dragTo(router, core, 0.6, 0.5, 3);
+    check(!router.takeReorder(), "dropping a workspace on itself asked for a reorder");
+    dragTo(router, core, 0.6, 0.5, 4);
+    check(!router.takeReorder(), "a workspace was dropped on the new face");
+    router.press(core, 0.6, 0.5);
+    router.move(core, 0.65, 0.5);
+    settle(core);
+    router.release(core, 0.01, 0.01);
+    check(!router.takeReorder(), "dropping on the backdrop asked for a reorder");
+    settle(core);
+
+    // The dragged workspace disappears (its last window closed): the drag is dropped.
+    router.press(core, 0.6, 0.5);
+    router.move(core, 0.65, 0.5);
+    core.setWorkspaces({1, 2}, 3);
+    router.move(core, 0.66, 0.5);
+    check(!router.dragging(), "a vanished workspace is still being dragged");
+    router.release(core, 0.66, 0.5);
+    check(!router.takeReorder(), "a vanished workspace was reordered");
+}
+
+void testReorderLimits() {
+    PointerRouter router;
+    router.setWindowFinder(leftWindow);
+    // One real workspace: there is nothing to swap with, and "+" is not a target.
+    auto one = openCube({1}, 1);
+    one.setWorkspaces({1}, 2);
+    router.press(one, 0.6, 0.5);
+    router.move(one, 0.65, 0.5);
+    check(!router.dragging(), "a lone workspace could be dragged");
+    router.release(one, 0.65, 0.5);
+
+    // A click with a little jitter is still a click, and a click on a label is a click on its face.
+    auto core = openCube({1, 2, 3}, 2);
+    router.press(core, 0.6, 0.5);
+    router.move(core, 0.615, 0.5);
+    check(!router.dragging(), "jitter inside the click slop started a workspace drag");
+    router.release(core, 0.615, 0.5);
+    check(core.snapshot().phase == Phase::Closing, "a jittery click did not select the workspace");
+    settle(core);
+    check(core.takeSelection() == 2, "the jittery click selected another workspace");
+    check(core.open(2), "reopen");
+    settle(core);
+    const auto label = labelPoint(core, 2);
+    check(click(router, core, label.x, label.y), "a click on the label was not owned");
+    settle(core);
+    check(core.takeSelection() == 2, "a click on the label did not choose its workspace");
+}
+
 } // namespace
 
 int main() {
+    testDragReordersAWorkspace();
+    testReorderLimits();
     testDragMovesAWindow();
     testDragCancels();
     testClicks();

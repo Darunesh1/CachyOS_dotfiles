@@ -175,9 +175,23 @@ require_frames() {
 
 # One solid-colour terminal per workspace, so every face has content that tells it apart.
 # The clients run inside the sandbox and connect to the nested compositor, not the host.
+# The host-window output (WAYLAND-1) is switched off at startup, but it sometimes comes back
+# later. With two outputs, workspaces and focus land on the wrong one and checks fail at
+# random, so switch it off again and wait until one output is left.
+one_output() {
+    local i
+    for (( i = 0; i < 50; ++i )); do
+        [[ $(nested_ctl -j monitors | /usr/bin/jq -r length) == 1 ]] && return 0
+        nested_ctl repl 'hl.monitor({ output = "WAYLAND-1", disabled = true }) return 1' >/dev/null 2>&1 || true
+        /usr/bin/sleep 0.2
+    done
+    fail "more than one output: $(nested_ctl -j monitors | /usr/bin/jq -c '[.[].name]')"
+}
+
 open_test_windows() {
     local -a colors=(c01818 18a030 2040d0)
     local i count deadline
+    one_output
     for i in 1 2 3; do
         expect_lua "Workspace $i" "hl.dispatch(hl.dsp.focus({ workspace = $i })); return $i" "$i"
         nested_ctl dispatch "hl.dsp.exec_cmd('kitty --config NONE --override background=#${colors[i-1]} --override confirm_os_window_close=0 --override hide_window_decorations=yes sleep 600')" >/dev/null \
@@ -192,6 +206,7 @@ open_test_windows() {
     done
     # Let the first frames of the new windows reach the compositor.
     /usr/bin/sleep 1
+    one_output
     require_frames
     printf 'Nested windows per workspace: %s\n' \
         "$(nested_ctl -j clients | /usr/bin/jq -c '[.[] | {ws: .workspace.id, class}] | sort_by(.ws)')"
@@ -450,6 +465,16 @@ renumber() {
     nested_ctl repl "local r = hl.dispatch(hl.dsp.workspace.change_id({ workspace = $1, id = $2 })); return tostring(type(r) == 'table' and (r.error or r.ok) or r)"
 }
 
+wait_places() {
+    local i places
+    for (( i = 0; i < 30; ++i )); do
+        places=$(window_places)
+        [[ $places == "$1" ]] && { printf 'Reorder %s: windows on %s\n' "$2" "$places"; return 0; }
+        /usr/bin/sleep 0.1
+    done
+    fail "$2: windows are on $places, expected $1"
+}
+
 test_reorder() {
     local places
     open_test_windows
@@ -468,6 +493,35 @@ test_reorder() {
     printf 'Reorder swap: windows now on %s\n' "$places"
     expect_lua 'Reorder: the view follows the workspace' "return tostring(hl.get_active_workspace().id)" 1
     expect_lua 'Reorder: no spare id left' "local n = 0; for _, w in ipairs(hl.get_workspaces()) do if w.id > 10 then n = n + 1 end end; return tostring(n)" 0
+
+    # Now through the real driver. Windows are on [3,2,1] and you are on 1 (the blue window).
+    expect_lua 'Reorder driver load' "_G.drv = dofile('/prism-test/prism_native.lua'); return tostring(_G.drv.enabled())" true
+    expect_lua 'Reorder with gaps keeps the numbers' "local out = {}; for _, m in ipairs(_G.drv.permutation({1, 2, 5}, 5, 1)) do out[#out + 1] = m[1] .. '>' .. m[2] end; return table.concat(out, ' ')" '5>1 1>2 2>5'
+    expect_lua 'Reorder open' "return tostring(_G.drv.toggle())" true
+    wait_phase open
+    # Workspace 1 to the place of 3, picked up by the label under its face.
+    expect_lua 'Reorder: pick up by the label' "local p = hl.plugin.prism; local at = assert(p.faceCentre(1, 0.5, 1)); assert(p.pointerPress(at.x, at.y + 0.03)); return tostring(p.pointerMove(at.x + 0.06, at.y + 0.03))" true
+    wait_still
+    expect_lua 'Reorder: drop on 3' "local p = hl.plugin.prism; local c = assert(p.faceCentre(3)); p.pointerMove(c.x, c.y); return tostring(p.pointerRelease(c.x, c.y))" true
+    wait_places '[2,1,3]' 'drag 1 to 3'
+    expect_lua 'Reorder: the view is still on your workspace' "return tostring(hl.get_active_workspace().id)" 3
+    wait_still
+    expect_lua 'Reorder: the moved one is in front' "return tostring(hl.plugin.prism.snapshot().targetWorkspace)" 3
+    # The SHIFT+arrow action (a key press cannot be sent into the nested compositor).
+    expect_lua 'Reorder: shift left' "_G.drv.shift(-1); return 'ok'" ok
+    wait_places '[3,1,2]' 'shift left'
+    wait_still
+    expect_lua 'Reorder: shift left again' "_G.drv.shift(-1); return 'ok'" ok
+    wait_places '[3,2,1]' 'shift left again'
+    wait_still
+    expect_lua 'Reorder: nothing left of the first' "_G.drv.shift(-1); return 'ok'" ok
+    /usr/bin/sleep 0.3
+    wait_places '[3,2,1]' 'shift at the end'
+    # A renumber that fails halfway is put back.
+    expect_lua 'Reorder: force a failure' "local real = hl.dsp.workspace.change_id; local n = 0; hl.dsp.workspace.change_id = function(t) n = n + 1; if n == 3 then error('forced') end; return real(t) end; _G.drv.shift(1); hl.dsp.workspace.change_id = real; return tostring(n > 3)" true
+    wait_places '[3,2,1]' 'a failed reorder'
+    expect_lua 'Reorder: still no spare id' "local n = 0; for _, w in ipairs(hl.get_workspaces()) do if w.id > 10 then n = n + 1 end end; return tostring(n)" 0
+    expect_lua 'Reorder driver reset' "_G.drv.reset(); return hl.plugin.prism.snapshot().phase" closed
 }
 
 wait_still() {

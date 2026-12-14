@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace prism {
@@ -46,6 +47,9 @@ public:
     // Only does anything while the cube is open.
     void setFlat(bool flat);
     void reset();
+    // Workspaces were renumbered ({old, new} pairs, the set of ids unchanged): carry the state
+    // that names one to its new number.
+    void remap(const std::vector<std::pair<WorkspaceId, WorkspaceId>>& oldToNew);
 
     void tick(double dtSeconds);
     [[nodiscard]] Snapshot snapshot() const;
