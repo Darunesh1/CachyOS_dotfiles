@@ -82,6 +82,7 @@ std::optional<prism::Reorder> pendingReorder; // a workspace dropped on another,
 std::uint32_t lastSwipeMs = 0;
 std::uint64_t swipesOwned = 0;
 CHyprSignalListener renderListener;
+CHyprSignalListener preCheckListener;
 std::chrono::steady_clock::time_point lastFrame;
 std::uint64_t missingContext = 0;
 std::uint64_t lockedContext = 0;
@@ -357,7 +358,9 @@ void installSwipe() {
 }
 
 // Over an opaque fullscreen window Hyprland draws that window and nothing else, so the stage
-// the cube is drawn in never comes. This runs before that choice is used, on every frame.
+// the cube is drawn in never comes. This runs on every frame before that choice is used:
+// ahead of direct scanout, which returns before any render stage, and outside a render pass,
+// so that letting go of the cursor can hand it back to the hardware.
 void beforeFrame(const PHLMONITOR& monitor) noexcept {
     const bool open = core.snapshot().phase != prism::Phase::Closed && !sessionLocked();
     holdComposition(open);
@@ -368,8 +371,6 @@ void beforeFrame(const PHLMONITOR& monitor) noexcept {
 }
 
 void onRenderStage(const Event::SRenderStageEvent& event) {
-    if (event.stage == RENDER_BEGIN)
-        beforeFrame(event.monitor);
     if (event.stage != RENDER_POST_WINDOWS)
         return;
     prism::noteRenderStage();
@@ -1026,12 +1027,14 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     pluginHandle = handle;
     try {
         renderListener = Event::bus()->m_events.render.stage.listen(onRenderStage);
+        preCheckListener = Event::bus()->m_events.render.preChecks.listen(beforeFrame);
         installInvalidators();
         installSwipe();
         installPointer();
         applyQuality(prism::Quality::Full);
     } catch (...) {
         renderListener.reset();
+        preCheckListener.reset();
         invalidators.clear();
         swipeListeners.clear();
         pointerListeners.clear();
@@ -1044,6 +1047,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
 
 APICALL EXPORT void PLUGIN_EXIT() {
     renderListener.reset();
+    preCheckListener.reset();
     live.stop();
     holdComposition(false);
     invalidators.clear();

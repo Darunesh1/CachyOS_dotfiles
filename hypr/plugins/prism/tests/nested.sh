@@ -824,6 +824,26 @@ test_fullscreen() {
     covered=$(blue_percent)
     (( covered >= 90 )) || fail "the fullscreen window did not come back: $covered %"
 
+    # Game Mode: the fullscreen window's own buffer goes to the screen (direct scanout), so
+    # Hyprland returns before any render stage. 1 allows it for any window, 2 only for games.
+    expect_lua 'Scanout: switch it on' "hl.config({ render = { direct_scanout = 1 } }); return 'ok'" ok
+    /usr/bin/sleep 2
+    local scanout
+    scanout=$(nested_ctl -j monitors | /usr/bin/jq -r '.[0].directScanoutTo')
+    [[ $scanout != 0 ]] || fail "direct scanout is not running: $(nested_ctl -j monitors | /usr/bin/jq -c '.[0] | {directScanoutBlockedBy, solitaryBlockedBy}')"
+    before=$(live_diag drawn)
+    expect_lua 'Scanout: open' "local p = hl.plugin.prism; assert(p.open(3)); return 'ok'" ok
+    wait_phase open
+    after=$(live_diag drawn)
+    (( after > before )) || fail 'Prism is open over direct scanout but was never drawn'
+    expect_lua 'Scanout: close' "assert(hl.plugin.prism.close(false)); return 'ok'" ok
+    wait_phase closed
+    /usr/bin/sleep 2
+    scanout=$(nested_ctl -j monitors | /usr/bin/jq -r '.[0].directScanoutTo')
+    [[ $scanout != 0 ]] || fail "direct scanout did not come back: $(nested_ctl -j monitors | /usr/bin/jq -c '.[0].directScanoutBlockedBy')"
+    printf 'Scanout: the cube was drawn (%s frames) and scanout came back\n' "$((after - before))"
+    expect_lua 'Scanout: switch it off' "hl.config({ render = { direct_scanout = 0 } }); return 'ok'" ok
+
     expect_lua 'Fullscreen: open and reset' "local p = hl.plugin.prism; assert(p.open(3)); assert(p.reset()); return p.renderDiagnostics().composing" false
 
     # Left open: the unload that follows must let go as well.
