@@ -64,12 +64,7 @@ void spring(double& position, double& velocity, double target, double rate, doub
 
 } // namespace
 
-void Core::setWorkspaces(std::vector<WorkspaceId> workspaces, std::optional<WorkspaceId> virtualId) {
-    if (virtualId && (workspaces.empty() || std::ranges::find(workspaces, *virtualId) != workspaces.end()))
-        virtualId.reset();
-    if (virtualId)
-        workspaces.push_back(*virtualId);
-    virtual_ = virtualId; // before the early return: the same list can stop being virtual
+void Core::setWorkspaces(std::vector<WorkspaceId> workspaces) {
     if (workspaces == workspaces_)
         return;
 
@@ -344,7 +339,7 @@ Snapshot Core::snapshot() const {
         (facePosition_ != targetFacePosition_ || faceVelocity_ != 0);
     const auto flatAnimating = flatness_ != (targetFlat_ ? 1.0 : 0.0) || flatVelocity_ != 0;
     return {currentPhase, openness_, facePosition_, flatness_, workspaceAt(workspaces_, facePosition_), originWorkspace_,
-        opennessAnimating || faceAnimating || flatAnimating, virtual_};
+        opennessAnimating || faceAnimating || flatAnimating};
 }
 
 std::optional<WorkspaceId> Core::takeSelection() {

@@ -75,8 +75,7 @@ public:
             }
         // No window there: the workspace itself can be dragged, if there is one to swap with.
         const auto under = faceAt(core, x, y);
-        const auto real = core.workspaces().size() - (core.virtualWorkspace() ? 1 : 0);
-        if (under && under != core.virtualWorkspace() && real > 1)
+        if (under && core.workspaces().size() > 1)
             candidate_ = Candidate{*under, WindowRect{0, 0, 0, 1, 1}, true};
         return true;
     }
@@ -92,9 +91,7 @@ public:
             return false;
         }
         // The dragged workspace can go away under the cursor (its last window closed).
-        // Its number can also stay on screen as the "+" face.
-        if (candidate_ && (std::ranges::find(core.workspaces(), candidate_->workspace) == core.workspaces().end() ||
-                           candidate_->workspace == core.virtualWorkspace())) {
+        if (candidate_ && std::ranges::find(core.workspaces(), candidate_->workspace) == core.workspaces().end()) {
             cancelDrag(core);
             candidate_.reset();
         }
@@ -216,13 +213,10 @@ private:
         return labelHit(core.workspaces(), s.facePosition, s.openness, x, y, s.flatness);
     }
 
-    // Where the thing being dragged would land, or nothing. A window may go to the "+" face;
-    // a workspace may not.
+    // Where the thing being dragged would land, or nothing.
     std::optional<WorkspaceId> target(const Core& core, double x, double y) const {
         const auto under = faceAt(core, x, y);
         if (!under || !candidate_ || *under == candidate_->workspace)
-            return std::nullopt;
-        if (candidate_->whole && under == core.virtualWorkspace())
             return std::nullopt;
         return under;
     }

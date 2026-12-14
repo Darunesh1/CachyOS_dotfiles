@@ -244,26 +244,6 @@ void testFlatRowForDragging() {
     check(closed.snapshot().flatness == 0, "a closed cube unfolded");
 }
 
-// The "+ New workspace" face: an extra last face for a workspace that does not exist yet.
-void testNewWorkspaceFace() {
-    Core core;
-    core.setWorkspaces({1, 2, 3}, 4);
-    check(core.workspaces() == std::vector<prism::WorkspaceId>{1, 2, 3, 4}, "the new face is not last");
-    check(core.virtualWorkspace() == 4 && core.snapshot().virtualWorkspace == 4, "the new face is not marked");
-    core.setWorkspaces({1, 2, 3, 4});
-    check(!core.virtualWorkspace(), "a workspace that now exists is still marked as new");
-    core.setWorkspaces({1, 2, 3}, 2);
-    check(!core.virtualWorkspace() && core.workspaces().size() == 3, "an existing id was marked as new");
-    core.setWorkspaces({1}, 2);
-    check(core.open(1), "open rejected");
-    settle(core);
-    check(core.rotate(1), "one workspace and the new face cannot turn");
-    settle(core);
-    check(core.targetFront() == 2 && core.close(true), "could not choose the new face");
-    settle(core);
-    check(core.takeSelection() == 2, "choosing the new face did not select it");
-}
-
 // A reorder renumbers: the set of ids stays, so the state that names one must follow it.
 void testRemapAfterReorder() {
     Core core;
@@ -278,7 +258,6 @@ void testRemapAfterReorder() {
 
 int main() {
     testRemapAfterReorder();
-    testNewWorkspaceFace();
     testFlatRowForDragging();
     testVerticalTrackingAndCommit();
     testRotationAndSelection();

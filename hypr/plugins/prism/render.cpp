@@ -274,8 +274,6 @@ void FaceRenderer::enqueue(Render::CRenderContext& ctx, const Snapshot& state,
         ++candidates;
         const auto it = std::ranges::find(textures, face.workspace, &FaceTexture::workspace);
         auto tex = it != textures.end() ? it->texture : nullptr;
-        if (state.virtualWorkspace == face.workspace)
-            tex = plusTile_;
         if (!tex || !tex->ok() || tex->m_transform != HYPRUTILS_TRANSFORM_NORMAL) {
             if (!pane_) {
                 // RGBA fallback for an empty workspace or a preview pending capture.
@@ -354,7 +352,6 @@ void FaceRenderer::reset() {
     if (g_pHyprRenderer)
         g_pHyprRenderer->context().m_pass.removeAllOfType(passName);
     pane_.reset();
-    plusTile_.reset();
     wallpaper_.reset();
     wallpaperStamp_ = 0;
     accentEdge_.reset();
@@ -414,51 +411,13 @@ SP<Render::ITexture> makeLabelTexture(const std::string& text, bool current, int
     return texture;
 }
 
-// The "+ New workspace" face: a dim tile with a plus in the middle.
-SP<Render::ITexture> makePlusTexture() {
-    constexpr int width = 640, height = 400;
-    cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
-    SP<Render::ITexture> texture;
-    if (cairo_t* cr = cairo_create(surface)) {
-        cairo_set_source_rgba(cr, 0.12, 0.15, 0.20, 0.82);
-        cairo_paint(cr);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.85);
-        cairo_set_line_width(cr, 14);
-        cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-        cairo_move_to(cr, width / 2.0 - 55, height / 2.0);
-        cairo_line_to(cr, width / 2.0 + 55, height / 2.0);
-        cairo_move_to(cr, width / 2.0, height / 2.0 - 55);
-        cairo_line_to(cr, width / 2.0, height / 2.0 + 55);
-        cairo_stroke(cr);
-        cairo_destroy(cr);
-        cairo_surface_flush(surface);
-        texture = g_pHyprRenderer->createTexture(surface);
-    }
-    cairo_surface_destroy(surface);
-    return texture;
-}
-
-void FaceRenderer::prepareLabels(std::span<const FaceTexture> faces, std::optional<WorkspaceId> origin, int pixels,
-                                 std::optional<WorkspaceId> virtualId) {
+void FaceRenderer::prepareLabels(std::span<const FaceTexture> faces, std::optional<WorkspaceId> origin, int pixels) {
     if (!g_pHyprRenderer)
         return;
     pixels = std::clamp(pixels, 12, 40);
     std::erase_if(labels_, [&](const auto& entry) {
-        return entry.first != virtualId && std::ranges::find(faces, entry.first, &FaceTexture::workspace) == faces.end();
+        return std::ranges::find(faces, entry.first, &FaceTexture::workspace) == faces.end();
     });
-    if (virtualId) {
-        const auto gl = g_pHyprRenderer->glBackend();
-        if (gl.valid())
-            gl->makeEGLCurrent();
-        if (!plusTile_)
-            plusTile_ = makePlusTexture();
-        auto& label = labels_[*virtualId];
-        const std::string text = "New workspace";
-        if (!label.texture || label.text != text || label.pixels != pixels) {
-            label = {text, false, pixels, 0, 0, {}};
-            label.texture = makeLabelTexture(text, false, pixels, label.width, label.height);
-        }
-    }
     bool madeTexture = false;
     for (const auto& face : faces) {
         std::string text = face.name.empty() ? std::to_string(face.workspace) : face.name;

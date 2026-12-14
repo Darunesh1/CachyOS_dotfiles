@@ -20,15 +20,11 @@ struct Snapshot {
     std::optional<WorkspaceId> frontWorkspace;
     std::optional<WorkspaceId> originWorkspace;
     bool animating;
-    std::optional<WorkspaceId> virtualWorkspace; // the "+ New workspace" face: it does not exist yet
 };
 
 class Core {
 public:
-    // `virtualId` adds one last face for a workspace that does not exist yet ("+ New
-    // workspace"). Ignored when that id is already in the list.
-    void setWorkspaces(std::vector<WorkspaceId> workspaces, std::optional<WorkspaceId> virtualId = std::nullopt);
-    [[nodiscard]] std::optional<WorkspaceId> virtualWorkspace() const { return virtual_; }
+    void setWorkspaces(std::vector<WorkspaceId> workspaces);
     [[nodiscard]] const std::vector<WorkspaceId>& workspaces() const;
 
     // Deltas are in gesture units, with right and down positive. Release velocity
@@ -75,8 +71,7 @@ private:
     void settle(bool open, std::optional<WorkspaceId> selection, double velocity);
     void completeClose();
 
-    std::vector<WorkspaceId> workspaces_; // includes virtual_, last
-    std::optional<WorkspaceId> virtual_;
+    std::vector<WorkspaceId> workspaces_;
     std::optional<Gesture> gesture_;
     std::optional<WorkspaceId> originWorkspace_;
     std::optional<WorkspaceId> pendingSelection_;

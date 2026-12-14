@@ -172,14 +172,11 @@ public:
     // Builds or refreshes the text label under each face ("2 · 3 windows"). Outside the render
     // pass for the same reason as prepareBackdrop. `origin` is the workspace you are on, shown
     // in the accent colour; `pixels` is the text height (about 1.9 % of the screen height).
-    // `virtualId` is the "+ New workspace" face: it gets its plus tile and its own label.
-    void prepareLabels(std::span<const FaceTexture> faces, std::optional<WorkspaceId> origin, int pixels,
-                       std::optional<WorkspaceId> virtualId = std::nullopt);
+    void prepareLabels(std::span<const FaceTexture> faces, std::optional<WorkspaceId> origin, int pixels);
 
 private:
     Hyprutils::Memory::CSharedPointer<Render::ITexture> pane_;
     Hyprutils::Memory::CSharedPointer<Render::ITexture> wallpaper_;
-    Hyprutils::Memory::CSharedPointer<Render::ITexture> plusTile_;
     Quality quality_ = Quality::Full;
     long long wallpaperStamp_ = 0;
 

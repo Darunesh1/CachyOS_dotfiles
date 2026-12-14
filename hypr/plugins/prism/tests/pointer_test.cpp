@@ -242,7 +242,6 @@ void testDragReordersAWorkspace() {
     PointerRouter router;
     router.setWindowFinder(leftWindow);
     auto core = openCube({1, 2, 3}, 3);
-    core.setWorkspaces({1, 2, 3}, 4);
 
     // An empty part of the face picks up the whole workspace.
     router.press(core, 0.6, 0.5);
@@ -271,11 +270,9 @@ void testDragReordersAWorkspace() {
     dragTo(router, core, onWindow.x, onWindow.y, 1);
     check(router.takeDrop() && !router.takeReorder(), "a press on a window did not drag the window");
 
-    // Nothing to do: on itself, on the "+" face, on the backdrop.
+    // Nothing to do: on itself, on the backdrop.
     dragTo(router, core, 0.6, 0.5, 3);
     check(!router.takeReorder(), "dropping a workspace on itself asked for a reorder");
-    dragTo(router, core, 0.6, 0.5, 4);
-    check(!router.takeReorder(), "a workspace was dropped on the new face");
     router.press(core, 0.6, 0.5);
     router.move(core, 0.65, 0.5);
     settle(core);
@@ -286,7 +283,7 @@ void testDragReordersAWorkspace() {
     // The dragged workspace disappears (its last window closed): the drag is dropped.
     router.press(core, 0.6, 0.5);
     router.move(core, 0.65, 0.5);
-    core.setWorkspaces({1, 2}, 3);
+    core.setWorkspaces({1, 2});
     router.move(core, 0.66, 0.5);
     check(!router.dragging(), "a vanished workspace is still being dragged");
     router.release(core, 0.66, 0.5);
@@ -296,9 +293,8 @@ void testDragReordersAWorkspace() {
 void testReorderLimits() {
     PointerRouter router;
     router.setWindowFinder(leftWindow);
-    // One real workspace: there is nothing to swap with, and "+" is not a target.
+    // One workspace: there is nothing to swap with.
     auto one = openCube({1}, 1);
-    one.setWorkspaces({1}, 2);
     router.press(one, 0.6, 0.5);
     router.move(one, 0.65, 0.5);
     check(!router.dragging(), "a lone workspace could be dragged");

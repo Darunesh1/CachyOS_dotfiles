@@ -90,18 +90,6 @@ local function workspace_ids()
     return ids
 end
 
--- The "+ New workspace" face stands for one past the highest number, as long as
--- SUPER+number can still reach it. nil: no such face.
-local function new_id(ids)
-    local top = ids[#ids]
-    if top and top < 10 then return top + 1 end
-end
-
-local function send_workspaces(p)
-    local ids = workspace_ids()
-    return p.setWorkspaces(ids, new_id(ids))
-end
-
 local function active_id()
     local w = hl.get_active_workspace()
     return w and w.id or nil
@@ -233,9 +221,8 @@ local function watch()
             watching = false
             leave_keys()
             -- Only a workspace that still exists: focusing a number that was closed while
-            -- the cube was open would silently create an empty one. The "+" face is the
-            -- one case where creating it is the point.
-            local exists = chosen == s.newWorkspace
+            -- the cube was open would silently create an empty one.
+            local exists = false
             for _, id in ipairs(workspace_ids()) do
                 if id == chosen then exists = true break end
             end
@@ -255,7 +242,7 @@ local function watch()
             hl.timer(function()
                 local q = plugin()
                 if q then
-                    send_workspaces(q) -- dropped on "+": it is a real workspace now
+                    q.setWorkspaces(workspace_ids()) -- an emptied workspace is gone
                     q.refresh()
                 end
             end, { type = "oneshot", timeout = 250 })
@@ -266,7 +253,7 @@ local function watch()
         -- While something is being dragged, keep the plugin's list current: a workspace whose
         -- last window closes is gone, and the drag has to notice. Only while dragging,
         -- because every call also redraws.
-        if s.phase == "open" and s.flatness > 0 then send_workspaces(p) end
+        if s.phase == "open" and s.flatness > 0 then p.setWorkspaces(workspace_ids()) end
         if s.phase ~= last_phase then last_phase, since = s.phase, 0 end
         local delay = s.animating and 30 or 100
         since = since + delay
@@ -308,7 +295,7 @@ function M.gesture(dir)
             if not cur then return false end
             last_t, vy = nil, 0
             apply_quality()
-            if not (send_workspaces(p) and p.begin(dir, cur)) then return false end
+            if not (p.setWorkspaces(workspace_ids()) and p.begin(dir, cur)) then return false end
             active = true
             feed(e)
             return true
@@ -338,7 +325,7 @@ function M.toggle()
         local cur = active_id()
         if not cur then return true end
         apply_quality()
-        send_workspaces(p)
+        p.setWorkspaces(workspace_ids())
         p.open(cur)
     else
         p.close(true)
