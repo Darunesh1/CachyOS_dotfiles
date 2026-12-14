@@ -3,6 +3,7 @@
 #include "render.hpp"
 
 #include <hyprland/src/desktop/DesktopTypes.hpp>
+#include <hyprland/src/render/Framebuffer.hpp>
 
 #include <chrono>
 #include <cstdint>
@@ -19,8 +20,10 @@ namespace prism {
 // `scale` is the fraction of the monitor's size (capped at 1600 on the long side). With a
 // transparent background the picture holds only the windows, so the wallpaper can be
 // drawn behind it (full quality); otherwise it is filled with a dark colour (lite).
+// `buffer`, when given, is drawn into again if it fits, so a live face allocates nothing.
 [[nodiscard]] std::optional<FaceTexture> captureWorkspace(PHLWORKSPACE workspace, double scale = 0.4,
-                                                          bool transparentBackground = false);
+                                                          bool transparentBackground = false,
+                                                          SP<Render::IFramebuffer>* buffer = nullptr);
 
 [[nodiscard]] PHLWORKSPACE findWorkspace(WorkspaceId id);
 
@@ -34,8 +37,8 @@ struct ContentStats {
 // the render pass (a Lua callback, not the render-stage hook).
 //
 // A face is re-captured when it was invalidated, when it is `forced`, or when
-// it is older than maxAge: a client repainting inside a hidden workspace sends
-// no event, so age is the only way to notice. `forced` is the workspace the
+// it is older than maxAge. While the cube is open, LiveFaces asks for redraw()
+// of the faces whose windows drew something. `forced` is the workspace the
 // gesture starts on, which therefore never shows an old picture.
 class ContentCache {
 public:
@@ -46,6 +49,8 @@ public:
     void configure(double scale, bool transparentBackground) noexcept;
     void invalidateAll() noexcept;
     void refresh(std::span<const WorkspaceId> workspaces, std::optional<WorkspaceId> forced);
+    // Draw these faces again now, leaving the others alone.
+    void redraw(std::span<const WorkspaceId> workspaces);
     // Forget faces whose workspace is not listed: they hold GPU memory for nothing.
     void retain(std::span<const WorkspaceId> workspaces);
     void clear() noexcept;
@@ -57,8 +62,10 @@ private:
     struct Meta {
         std::chrono::steady_clock::time_point captured;
         bool dirty = true;
+        SP<Render::IFramebuffer> buffer;
     };
 
+    bool capture(WorkspaceId id);
     void drop(WorkspaceId id) noexcept;
 
     double scale_ = 0.4;

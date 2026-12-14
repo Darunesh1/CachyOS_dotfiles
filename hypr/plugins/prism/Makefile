@@ -3,7 +3,7 @@ BUILD_DIR ?= build
 CXXFLAGS ?= -O2
 
 PLUGIN := $(BUILD_DIR)/prism.so
-OBJECTS := $(BUILD_DIR)/plugin.o $(BUILD_DIR)/core.o $(BUILD_DIR)/render.o $(BUILD_DIR)/content.o
+OBJECTS := $(BUILD_DIR)/plugin.o $(BUILD_DIR)/core.o $(BUILD_DIR)/render.o $(BUILD_DIR)/content.o $(BUILD_DIR)/live.o
 DEPS := $(OBJECTS:.o=.d)
 PACKAGES := hyprland lua hyprgraphics pangocairo
 

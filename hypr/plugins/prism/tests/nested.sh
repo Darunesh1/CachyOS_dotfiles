@@ -12,6 +12,7 @@ Usage: nested.sh --check
        nested.sh --stress [PLUGIN]
        nested.sh --autoload [PLUGIN]
        nested.sh --reorder [PLUGIN]
+       nested.sh --live [PLUGIN]
 
 --check       Start an isolated Hyprland and verify its Wayland output.
 --lifecycle   Verify Prism load and unload on the same isolated instance.
@@ -27,6 +28,9 @@ Usage: nested.sh --check
               removed, reset mid-animation, 40 fast open/close cycles, unload while
               open. The nested compositor must stay alive and answer after each.
 --reorder     Renumber workspaces the way a reorder does and check where the windows go.
+--live        A terminal on a hidden workspace blinks red and green; its cube face must
+              blink too. Still windows must cause no redraw, closing must leave no window
+              awake, and the lite tier must stay still.
 --windows     With --screenshot: first open a red, green and blue window on workspaces
               1, 2 and 3, so each face has distinct content.
 COUNT         1 to 100, default 10.
@@ -561,9 +565,115 @@ test_safety() {
     alive '40 fast open/close cycles'
     printf 'Safety diagnostics: %s\n' "$(nested_ctl repl 'local d=hl.plugin.prism.renderDiagnostics(); return string.format("captured=%d failed=%d reused=%d drawn=%d", d.captured, d.captureFailed, d.reused, d.drawn)')"
 
+    # An app that crashes while its hidden face is being kept live. Last of the checks
+    # that count on workspace 1: Hyprland removes it once it is empty.
+    expect_lua 'Open before the kill' "local p = hl.plugin.prism; assert(p.setWorkspaces({1, 2, 3})); assert(p.open(3)); return 'ok'" ok
+    wait_phase open
+    local victim
+    victim=$(nested_ctl -j clients | /usr/bin/jq -er '[.[] | select(.workspace.id == 1)][0].pid') \
+        || fail 'no window on the hidden workspace 1'
+    expect_lua 'Hidden windows are kept awake' 'return hl.plugin.prism.renderDiagnostics().liveWindows > 0' true
+    kill -KILL "$victim" || fail 'could not kill the hidden test window'
+    /usr/bin/sleep 1
+    alive 'an app was killed while its face was live'
+    expect_lua 'Reset after the kill' 'hl.plugin.prism.reset(); return hl.plugin.prism.renderDiagnostics().liveWindows' 0
+
     # Unload while OPEN: PLUGIN_EXIT must tear down faces, listeners and bindings.
     expect_lua 'Open before unload' "local p = hl.plugin.prism; assert(p.setWorkspaces({1, 2, 3})); assert(p.open(2)); return 'ok'" ok
     /usr/bin/sleep 0.5
+}
+
+# Which of red and green is on the nested output: "red", "green", "both" or "none".
+face_colour() {
+    local shot="$XDG_RUNTIME_DIR/shot.ppm"
+    WAYLAND_DISPLAY="$XDG_RUNTIME_DIR/$child_socket" /usr/bin/timeout 10s /usr/bin/grim -t ppm "$shot" \
+        || fail 'could not capture the nested output with grim'
+    /usr/bin/python3 -I -W ignore::DeprecationWarning - "$shot" <<'PY'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert('RGB').resize((320, 200), Image.NEAREST)
+red = green = 0
+for r, g, b in im.getdata():
+    if abs(r - 0xc0) < 30 and abs(g - 0x18) < 30 and abs(b - 0x18) < 30: red += 1
+    if abs(r - 0x18) < 30 and abs(g - 0xa0) < 30 and abs(b - 0x30) < 30: green += 1
+need = 320 * 200 // 50
+print('both' if red > need and green > need else 'red' if red > need else 'green' if green > need else 'none')
+PY
+}
+
+# Which of the two colours appear across a few samples taken out of step with the blink.
+seen_colours() {
+    local i colour red=0 green=0
+    for (( i = 0; i < 10; ++i )); do
+        colour=$(face_colour)
+        [[ $colour == red || $colour == both ]] && red=1
+        [[ $colour == green || $colour == both ]] && green=1
+        /usr/bin/sleep 0.13
+    done
+    printf 'red=%s green=%s\n' "$red" "$green"
+}
+
+live_diag() {
+    nested_ctl repl "return hl.plugin.prism.renderDiagnostics().$1" || fail "could not read $1"
+}
+
+test_live() {
+    local blink="$XDG_RUNTIME_DIR/blink.sh" i count seen before after
+    printf '%s\n' 'while :; do printf "\033]11;#c01818\007"; sleep 0.2; printf "\033]11;#18a030\007"; sleep 0.2; done' >"$blink"
+    one_output
+    local still='--override confirm_os_window_close=0 --override cursor_blink_interval=0'
+    local -a commands=(
+        "kitty --config NONE --override background=#c01818 $still sh $blink"
+        "kitty --config NONE --override background=#2040d0 $still sleep 600"
+        "kitty --config NONE --override background=#404040 $still sleep 600")
+    local -a spaces=(2 1 3)
+    for i in 0 1 2; do
+        expect_lua "Workspace ${spaces[i]}" "hl.dispatch(hl.dsp.focus({ workspace = ${spaces[i]} })); return 'ok'" ok
+        nested_ctl dispatch "hl.dsp.exec_cmd('${commands[i]}')" >/dev/null || fail 'could not start a test window'
+        for (( count = 0; count < 100; ++count )); do
+            [[ $(nested_ctl -j clients | /usr/bin/jq -r length) == $((i + 1)) ]] && break
+            /usr/bin/sleep 0.2
+        done
+    done
+    [[ $(nested_ctl -j clients | /usr/bin/jq -r length) == 3 ]] || fail 'the test windows did not appear'
+    expect_lua 'Back to workspace 1' "hl.dispatch(hl.dsp.focus({ workspace = 1 })); return 'ok'" ok
+    /usr/bin/sleep 2
+    one_output
+    require_frames
+
+    # Workspace 2 is hidden; its face is in front.
+    expect_lua 'Open on the blinking face' "local p = hl.plugin.prism; assert(p.setWorkspaces({1, 2})); assert(p.open(2)); return 'ok'" ok
+    wait_phase open
+    seen=$(seen_colours)
+    [[ $seen == 'red=1 green=1' ]] || fail "the face of the hidden workspace does not move: $seen"
+    printf 'Hidden workspace face moves: %s\n' "$seen"
+    printf 'Live redraw: last %s ns, max %s ns\n' "$(live_diag liveRedrawNsLast)" "$(live_diag liveRedrawNsMax)"
+    before=$(live_diag liveRedraws); /usr/bin/sleep 2; after=$(live_diag liveRedraws)
+    printf 'Redraws in 2 s with one window changing 5 times a second: %s\n' "$((after - before))"
+    (( after - before >= 5 && after - before <= 40 )) || fail 'redraws do not follow the drawing of the window'
+
+    expect_lua 'Close' "local p = hl.plugin.prism; assert(p.close(false)); return 'ok'" ok
+    wait_phase closed
+    expect_lua 'Nothing kept awake after close' 'return hl.plugin.prism.renderDiagnostics().liveWindows' 0
+
+    # Still windows: no redraw at all.
+    expect_lua 'Open on still faces' "local p = hl.plugin.prism; assert(p.setWorkspaces({1, 3})); assert(p.open(3)); return 'ok'" ok
+    wait_phase open
+    /usr/bin/sleep 1.5
+    before=$(live_diag liveRedraws); /usr/bin/sleep 2; after=$(live_diag liveRedraws)
+    [[ $before == "$after" ]] || fail "still windows were redrawn $((after - before)) times in 2 s"
+    printf 'Still windows: 0 redraws in 2 s\n'
+    expect_lua 'Reset' 'hl.plugin.prism.reset(); return hl.plugin.prism.renderDiagnostics().liveWindows' 0
+
+    # The lite tier (Power Saving, Game Mode): hidden apps are not asked to draw.
+    expect_lua 'Open in lite' "local p = hl.plugin.prism; assert(p.setQuality('lite')); assert(p.setWorkspaces({1, 2})); assert(p.open(2)); return 'ok'" ok
+    wait_phase open
+    /usr/bin/sleep 0.5
+    seen=$(seen_colours)
+    [[ $seen == 'red=1 green=1' ]] && fail 'the lite tier keeps the hidden window drawing'
+    printf 'Lite tier face stays still: %s\n' "$seen"
+    expect_lua 'Lite keeps nothing awake' 'return hl.plugin.prism.renderDiagnostics().liveWindows' 0
+    expect_lua 'Back to full' "local p = hl.plugin.prism; assert(p.reset()); assert(p.setQuality('full')); return 'ok'" ok
 }
 
 rss_kb() { /usr/bin/awk '/^VmRSS:/ {print $2}' "/proc/$child_pid/status"; }
@@ -730,6 +840,7 @@ LUA
             --autoload) test_autoload ;;
             --safety) test_safety ;;
             --reorder) test_reorder ;;
+            --live) test_live ;;
             --stress) test_stress ;;
         esac
 
@@ -738,7 +849,7 @@ LUA
         plugins=$(nested_ctl -j plugin list) || fail "cycle $cycle: could not read unloaded plugins"
         /usr/bin/jq -e '. == []' <<<"$plugins" >/dev/null \
             || fail "cycle $cycle: expected an empty plugin list: $plugins"
-        if [[ $mode == --gesture || $mode == --screenshot || $mode == --driver || $mode == --safety || $mode == --stress || $mode == --autoload || $mode == --reorder ]]; then
+        if [[ $mode == --gesture || $mode == --screenshot || $mode == --driver || $mode == --safety || $mode == --stress || $mode == --autoload || $mode == --reorder || $mode == --live ]]; then
             expect_lua 'Prism Lua namespace after unload' 'return type(hl.plugin.prism)' nil
         fi
         printf 'Cycle %s/%s on PID %s: [] -> [Prism] -> []\n' "$cycle" "$cycles" "$child_pid"
@@ -763,7 +874,7 @@ case $mode in
     --check)
         [[ $# == 1 ]] || fail 'usage: nested.sh --check'
         ;;
-    --lifecycle|--gesture|--screenshot|--driver|--safety|--stress|--autoload|--reorder)
+    --lifecycle|--gesture|--screenshot|--driver|--safety|--stress|--autoload|--reorder|--live)
         shift
         cycles=1
         if [[ $mode == --lifecycle ]]; then

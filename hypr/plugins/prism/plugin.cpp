@@ -1,4 +1,5 @@
 #include "content.hpp"
+#include "live.hpp"
 #include "core.hpp"
 #include "render.hpp"
 #include "pointer.hpp"
@@ -61,6 +62,8 @@ HANDLE pluginHandle = nullptr;
 prism::Core core;
 prism::FaceRenderer renderer;
 prism::ContentCache content;
+void redrawFaces(std::span<const prism::WorkspaceId> workspaces) noexcept;
+prism::LiveFaces live{redrawFaces};
 std::vector<CHyprSignalListener> invalidators;
 std::vector<CHyprSignalListener> swipeListeners;
 prism::SwipeRouter swipeRouter;
@@ -85,6 +88,7 @@ std::uint64_t closedState = 0;
 // it is drawing, and how long a refresh of the pictures takes at gesture start.
 std::uint64_t frameCount = 0, frameNsTotal = 0, frameNsMax = 0;
 std::uint64_t captureNsLast = 0, captureNsMax = 0;
+std::uint64_t liveRedraws = 0, liveRedrawNsLast = 0, liveRedrawNsMax = 0;
 
 struct Stopwatch {
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
@@ -100,8 +104,13 @@ void noteCapture(std::uint64_t ns) noexcept {
 }
 
 // Everything below runs inside the compositor: nothing may throw out of it.
+void requestFrame() noexcept;
+
 void invalidate() noexcept {
     content.invalidateAll();
+    // A window may have left a hidden workspace: a frame lets the live faces notice.
+    if (core.snapshot().phase != prism::Phase::Closed)
+        requestFrame();
 }
 
 // A monitor going away mid-swipe: drop pictures sized for it and close the overview.
@@ -113,6 +122,7 @@ void resetAll() noexcept {
         swallowedButtons.clear();
         pendingDrop.reset();
         pendingReorder.reset();
+        live.stop();
         content.clear();
         lastFrame = {};
     } catch (...) {
@@ -140,6 +150,8 @@ void installInvalidators() {
 void applyQuality(prism::Quality quality) noexcept {
     try {
         renderer.setQuality(quality);
+        if (quality != prism::Quality::Full)
+            live.stop();
         content.configure(prism::captureScale(quality), quality == prism::Quality::Full);
     } catch (...) {
     }
@@ -333,6 +345,7 @@ void onRenderStage(const Event::SRenderStageEvent& event) {
     const auto before = core.snapshot();
     if (before.phase == prism::Phase::Closed) {
         ++closedState;
+        live.stop();
         return;
     }
 
@@ -347,6 +360,14 @@ void onRenderStage(const Event::SRenderStageEvent& event) {
         const auto state = core.snapshot();
         const auto drag = pointerRouter.dragView();
         renderer.enqueue(event.context->get(), state, core.workspaces(), content.textures(), drag ? &*drag : nullptr);
+        if (state.phase == prism::Phase::Closed) {
+            live.stop();
+        } else if (renderer.quality() == prism::Quality::Full) {
+            std::vector<prism::WorkspaceId> shown;
+            for (const auto& face : prism::projectFaces(core.workspaces(), state.facePosition, state.openness, state.flatness))
+                shown.push_back(face.workspace);
+            live.watch(shown);
+        }
         if (state.animating && event.monitor && g_pHyprRenderer)
             g_pHyprRenderer->damageMonitor(event.monitor);
         const auto ns = frameTimer.ns();
@@ -611,6 +632,14 @@ int renderDiagnostics(lua_State* state) noexcept {
     lua_setfield(state, -2, "backdrop");
     lua_pushstring(state, renderer.quality() == prism::Quality::Full ? "full" : "lite");
     lua_setfield(state, -2, "quality");
+    lua_pushinteger(state, static_cast<lua_Integer>(liveRedraws));
+    lua_setfield(state, -2, "liveRedraws");
+    lua_pushinteger(state, static_cast<lua_Integer>(liveRedrawNsLast));
+    lua_setfield(state, -2, "liveRedrawNsLast");
+    lua_pushinteger(state, static_cast<lua_Integer>(liveRedrawNsMax));
+    lua_setfield(state, -2, "liveRedrawNsMax");
+    lua_pushinteger(state, static_cast<lua_Integer>(live.awake()));
+    lua_setfield(state, -2, "liveWindows");
     return 1;
 }
 
@@ -815,6 +844,7 @@ int pointerRelease(lua_State* state) noexcept {
 
 int reset(lua_State* state) noexcept {
     core.reset();
+    live.stop();
     swipeRouter.reset();
     pointerRouter.reset();
     swallowedButtons.clear();
@@ -828,6 +858,22 @@ int reset(lua_State* state) noexcept {
 int takeSelection(lua_State* state) noexcept {
     pushWorkspace(state, core.takeSelection());
     return 1;
+}
+
+// Draws the faces whose windows drew something. Queued by LiveFaces, so it runs outside a render.
+void redrawFaces(std::span<const prism::WorkspaceId> workspaces) noexcept {
+    try {
+        if (core.snapshot().phase == prism::Phase::Closed || sessionLocked())
+            return;
+        const Stopwatch timer;
+        content.redraw(workspaces);
+        liveRedrawNsLast = timer.ns();
+        liveRedrawNsMax = std::max(liveRedrawNsMax, liveRedrawNsLast);
+        ++liveRedraws;
+        requestFrame();
+    } catch (...) {
+        content.clear();
+    }
 }
 
 struct LuaBinding {
@@ -924,6 +970,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
 
 APICALL EXPORT void PLUGIN_EXIT() {
     renderListener.reset();
+    live.stop();
     invalidators.clear();
     swipeListeners.clear();
     pointerListeners.clear();

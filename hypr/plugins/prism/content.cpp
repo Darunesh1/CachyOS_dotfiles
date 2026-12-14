@@ -64,7 +64,8 @@ PHLWORKSPACE findWorkspace(WorkspaceId id) {
     return nullptr;
 }
 
-std::optional<FaceTexture> captureWorkspace(PHLWORKSPACE workspace, double scale, bool transparentBackground) {
+std::optional<FaceTexture> captureWorkspace(PHLWORKSPACE workspace, double scale, bool transparentBackground,
+                                            SP<Render::IFramebuffer>* buffer) {
     if (!workspace || !workspace->numberedID() || !g_pHyprRenderer || g_pHyprRenderer->context().active() ||
         !g_pSessionLockManager || g_pSessionLockManager->isSessionLocked())
         return std::nullopt;
@@ -99,10 +100,15 @@ std::optional<FaceTexture> captureWorkspace(PHLWORKSPACE workspace, double scale
     const int height = std::max(1, static_cast<int>(std::round(size.y * capped)));
     gl->makeEGLCurrent();
     Render::GL::CFramebufferBindingGuard bindings{gl};
-    auto framebuffer = g_pHyprRenderer->createFB("Prism workspace preview");
-    if (!framebuffer || !framebuffer->alloc(width, height, DRM_FORMAT_ABGR8888))
-        return std::nullopt;
-    framebuffer->setImageDescription(NColorManagement::DEFAULT_SRGB_IMAGE_DESCRIPTION);
+    auto framebuffer = buffer ? *buffer : nullptr;
+    if (!framebuffer || framebuffer->m_size != Vector2D(width, height)) {
+        framebuffer = g_pHyprRenderer->createFB("Prism workspace preview");
+        if (!framebuffer || !framebuffer->alloc(width, height, DRM_FORMAT_ABGR8888))
+            return std::nullopt;
+        framebuffer->setImageDescription(NColorManagement::DEFAULT_SRGB_IMAGE_DESCRIPTION);
+        if (buffer)
+            *buffer = framebuffer;
+    }
     CRegion damage{0, 0, static_cast<double>(width), static_cast<double>(height)};
     if (!g_pHyprRenderer->beginFullFakeRender(monitor, damage, framebuffer))
         return std::nullopt;
@@ -203,19 +209,31 @@ void ContentCache::refresh(std::span<const WorkspaceId> workspaces, std::optiona
             ++stats_.reused;
             continue;
         }
-        auto captured = captureWorkspace(findWorkspace(id), scale_, transparent_);
-        // A failed capture must not leave an old picture of a changed workspace.
-        std::erase_if(faces_, [id](const FaceTexture& face) { return face.workspace == id; });
-        if (!captured) {
-            ++stats_.failed;
-            meta.dirty = true;
-            continue;
-        }
-        faces_.push_back(std::move(*captured));
-        meta.captured = now;
-        meta.dirty = false;
-        ++stats_.captured;
+        capture(id);
     }
+}
+
+bool ContentCache::capture(WorkspaceId id) {
+    auto& meta = meta_[id];
+    auto captured = captureWorkspace(findWorkspace(id), scale_, transparent_, &meta.buffer);
+    // A failed capture must not leave an old picture of a changed workspace.
+    std::erase_if(faces_, [id](const FaceTexture& face) { return face.workspace == id; });
+    if (!captured) {
+        ++stats_.failed;
+        meta.dirty = true;
+        return false;
+    }
+    faces_.push_back(std::move(*captured));
+    meta.captured = std::chrono::steady_clock::now();
+    meta.dirty = false;
+    ++stats_.captured;
+    return true;
+}
+
+void ContentCache::redraw(std::span<const WorkspaceId> workspaces) {
+    for (const auto id : workspaces)
+        if (meta_.contains(id))
+            capture(id);
 }
 
 } // namespace prism
