@@ -826,7 +826,9 @@ test_fullscreen() {
 
     # Game Mode: the fullscreen window's own buffer goes to the screen (direct scanout), so
     # Hyprland returns before any render stage. 1 allows it for any window, 2 only for games.
-    expect_lua 'Scanout: switch it on' "hl.config({ render = { direct_scanout = 1 } }); return 'ok'" ok
+    # The cursor is hidden: the sandbox screen has no hardware cursor, and a visible one that fell
+    # back to software blocks scanout by itself. Prism's own hold blocks it either way.
+    expect_lua 'Scanout: switch it on' "hl.config({ cursor = { invisible = true }, render = { direct_scanout = 1 } }); return 'ok'" ok
     /usr/bin/sleep 2
     local scanout
     scanout=$(nested_ctl -j monitors | /usr/bin/jq -r '.[0].directScanoutTo')
@@ -842,7 +844,7 @@ test_fullscreen() {
     scanout=$(nested_ctl -j monitors | /usr/bin/jq -r '.[0].directScanoutTo')
     [[ $scanout != 0 ]] || fail "direct scanout did not come back: $(nested_ctl -j monitors | /usr/bin/jq -c '.[0].directScanoutBlockedBy')"
     printf 'Scanout: the cube was drawn (%s frames) and scanout came back\n' "$((after - before))"
-    expect_lua 'Scanout: switch it off' "hl.config({ render = { direct_scanout = 0 } }); return 'ok'" ok
+    expect_lua 'Scanout: switch it off' "hl.config({ cursor = { invisible = false }, render = { direct_scanout = 0 } }); return 'ok'" ok
 
     expect_lua 'Fullscreen: open and reset' "local p = hl.plugin.prism; assert(p.open(3)); assert(p.reset()); return p.renderDiagnostics().composing" false
 
