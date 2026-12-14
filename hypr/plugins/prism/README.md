@@ -19,6 +19,7 @@ hypr/plugins/prism/tests/nested.sh --lifecycle --cycles 20
 hypr/plugins/prism/tests/nested.sh --gesture
 hypr/plugins/prism/tests/nested.sh --driver      # the Lua driver the real config uses
 hypr/plugins/prism/tests/nested.sh --live        # a hidden video-like window keeps moving on its face
+hypr/plugins/prism/tests/nested.sh --fullscreen  # the cube is drawn over a fullscreen window
 hypr/plugins/prism/tests/nested.sh --safety      # abuse while open
 hypr/plugins/prism/tests/nested.sh --stress      # 100 real-time cycles, memory and timing
 hypr/plugins/prism/tests/nested.sh --screenshot /tmp/prism.png --windows
@@ -99,6 +100,9 @@ Timings are the plugin's CPU time per frame, **not GPU time**, and the nested co
 2. `g_pHyprRenderer->glBackend().lock()` aborts the compositor: it is a weak pointer over a unique pointer. Use `valid()` and `->`.
 3. `monitor.layoutChanged` also fires when a window opens; resetting on it closed the cube under the user's hands.
 4. Capture (`content.cpp`) cannot run inside the render pass; it runs from the Lua callbacks (`begin`, `open`) and from the job `LiveFaces` queues after a commit (`doLaterLock`).
-5. A test that swipes down right after turning picks the face in view, not the one being turned to: wait for the turn to settle.
+5. Over an opaque fullscreen window Hyprland draws only that window (its "solitary" window), so no render stage after `RENDER_BEGIN` arrives. The cube was open, unseen, and held every click and key. `beforeFrame` clears the choice while the cube is open, and a software cursor blocks Game Mode's direct scanout (**not tested**: the sandbox has no real screen). Behind that, the Lua driver closes a cube that is not drawn within a second.
+6. `hyprctl plugin unload` then `load` of the same path can keep the OLD code mapped (seen 2026-12-14: `/proc/<pid>/maps` showed `prism.so (deleted)`). Log out and in to pick up a new build.
+7. A broken edit of `nested.sh` made a function call itself without end, outside the sandbox, and the kernel ran out of memory. The script now runs itself under `systemd-run` limits. Do not edit it with pattern-based `sed`.
+8. A test that swipes down right after turning picks the face in view, not the one being turned to: wait for the turn to settle.
 
 See [issue #22](https://github.com/Darunesh1/CachyOS_dotfiles/issues/22) and [ADR 0008](../../../decisions/0008-build-prism-as-opt-in-hyprland-plugin.md).
