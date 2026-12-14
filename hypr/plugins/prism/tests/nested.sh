@@ -686,7 +686,8 @@ case $mode in
         plugin=${1:-${script_path%/*}/../build/prism.so}
         [[ -f $plugin && -r $plugin ]] || fail "build the plugin or specify a readable shared object: $plugin"
         plugin_mount=(--ro-bind "$plugin" /prism-test/prism.so
-            --ro-bind "${script_path%/*}/../../../config/prism_native.lua" /prism-test/prism_native.lua)
+            --ro-bind "${script_path%/*}/../../../config/prism_native.lua" /prism-test/prism_native.lua
+            --ro-bind "${script_path%/*}/../../../scripts/overview/prism-build.sh" /prism-test/prism-build.sh)
         ;;
     --help|-h|'')
         usage
@@ -761,7 +762,7 @@ sandbox=(/usr/bin/bwrap \
     --chdir /run/prism/home --setenv PATH /usr/bin --setenv HOME /run/prism/home \
     --setenv XDG_RUNTIME_DIR /run/prism --setenv WAYLAND_DISPLAY /run/prism-parent \
     --setenv AQ_BACKENDS "${PRISM_NESTED_BACKEND:-headless}" --setenv PRISM_NESTED_BACKEND "${PRISM_NESTED_BACKEND:-headless}" --setenv HYPRLAND_NO_RT 1 --setenv HYPRLAND_NO_SD_VARS 1 --setenv HYPRLAND_NO_SD_NOTIFY 1 \
-    --setenv PRISM_NATIVE_FLAG /run/prism/prism-native --setenv PRISM_NATIVE_SO /prism-test/prism.so --setenv GSETTINGS_BACKEND memory --setenv PRISM_TEST_WINDOWS "$test_windows" --setenv PRISM_TEST_DRAG "$test_drag" --setenv PRISM_STRESS_VERBOSE "${PRISM_STRESS_VERBOSE:-0}" --setenv PRISM_STRESS_CYCLES "${PRISM_STRESS_CYCLES:-100}" -- \
+    --setenv PRISM_NATIVE_FLAG /run/prism/prism-native --setenv PRISM_NATIVE_SO /prism-test/prism.so --setenv PRISM_BUILD_SCRIPT /prism-test/prism-build.sh --setenv GSETTINGS_BACKEND memory --setenv PRISM_TEST_WINDOWS "$test_windows" --setenv PRISM_TEST_DRAG "$test_drag" --setenv PRISM_STRESS_VERBOSE "${PRISM_STRESS_VERBOSE:-0}" --setenv PRISM_STRESS_CYCLES "${PRISM_STRESS_CYCLES:-100}" -- \
     /usr/bin/bash /prism-test/nested.sh --inside "$mode" "$cycles")
 
 if [[ $mode != --screenshot ]]; then

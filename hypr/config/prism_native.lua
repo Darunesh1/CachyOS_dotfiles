@@ -13,10 +13,9 @@
 -- hypr/plugins/prism/README.md and decisions/0008-*.md). Save your work first.
 --
 -- Nothing is loaded unless the flag file exists AND the plugin was built for this
--- exact Hyprland (the plugin itself refuses to load on an ABI mismatch, and that
--- shows up as an error here, not as a crash). Build with:
---
---     make -C ~/MyArch/hypr/plugins/prism
+-- exact Hyprland (the plugin itself refuses to load on an ABI mismatch). After an
+-- update hypr/scripts/overview/prism-build.sh rebuilds it, at login and at the end
+-- of the waybar update.
 --
 -- The callbacks stay tiny: they run inside the compositor.
 
@@ -25,7 +24,7 @@ local M = {}
 local home = os.getenv("HOME") or ""
 -- The two environment variables exist for the nested test (tests/nested.sh --autoload).
 local flag = os.getenv("PRISM_NATIVE_FLAG") or (home .. "/.config/hypr/prism-native")
-local so = os.getenv("PRISM_NATIVE_SO") or (home .. "/.config/hypr/plugins/prism/build/prism.so")
+local builder = os.getenv("PRISM_BUILD_SCRIPT") or (home .. "/.config/hypr/scripts/overview/prism-build.sh")
 
 local function exists(path)
     local f = io.open(path, "r")
@@ -41,49 +40,23 @@ end
 -- --autoload), hl.plugin.load(path) called after the config has been read returns nil and
 -- loads NOTHING (the plugin list stays empty). That is what happened at login on
 -- 2026-11-24: "tried", no error, no plugin. `hyprctl plugin load` is the path that works,
--- so it is started as a child process. Its answer goes to a file, because the only other
--- trace used to be a notification that vanished.
+-- so prism-build.sh runs it as a child process, after rebuilding a stale plugin. It
+-- retries, sends the notifications, and leaves the answer in $XDG_RUNTIME_DIR/prism/load-result.
 local runtime = os.getenv("XDG_RUNTIME_DIR") or "/tmp"
-local result_dir = runtime .. "/prism"
-local result_file = result_dir .. "/load-result"
 
-local function read_result()
-    local f = io.open(result_file, "r")
-    if not f then return "(no answer from hyprctl)" end
-    local text = f:read("*a") or ""
-    f:close()
-    return (text:gsub("%s+$", ""))
-end
-
--- Starts a load when opted in and not loaded yet. The plugin appears a moment later, so
--- the return value says only whether it is usable NOW.
+-- Starts a load when opted in and not loaded yet. The plugin appears later (much later
+-- if it has to be built), so the return value says only whether it is usable NOW.
 function M.load()
     if plugin() then return true end
     if not exists(flag) then return false end
-    if not exists(so) then
-        hl.notification.create({ text = "Prism native: build the plugin first (make -C hypr/plugins/prism)", timeout = 6000 })
-        return false
-    end
-    hl.dispatch(hl.dsp.exec_cmd(string.format(
-        'mkdir -p "%s" && hyprctl plugin load "%s" >"%s" 2>&1', result_dir, so, result_file)))
+    hl.dispatch(hl.dsp.exec_cmd(string.format('"%s" load', builder)))
     return false
 end
 
--- Called once from the config. Loads 0.8 s after the config, checks 1.5 s later, tries
--- again, and after the last try says why it failed instead of staying silent.
+-- Called once from the config. Loads 0.8 s after the config has been read.
 function M.start()
     if not exists(flag) then return end
-    local function check(try)
-        if plugin() then return end
-        if try >= 3 then
-            local why = read_result()
-            hl.notification.create({ text = "Prism native did not load: " .. why, timeout = 10000 })
-            return
-        end
-        M.load()
-        hl.timer(function() check(try + 1) end, { type = "oneshot", timeout = 1500 })
-    end
-    hl.timer(function() check(0) end, { type = "oneshot", timeout = 800 })
+    hl.timer(function() M.load() end, { type = "oneshot", timeout = 800 })
 end
 
 function M.enabled()

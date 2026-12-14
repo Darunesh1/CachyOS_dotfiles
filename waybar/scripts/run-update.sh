@@ -46,6 +46,14 @@ if [[ $pac_rc -eq 0 ]]; then
     fi
 fi
 
+# An update can leave the Prism plugin built for the old Hyprland (issue #24).
+prism="${XDG_CONFIG_HOME:-$HOME/.config}/hypr/scripts/overview/prism-build.sh"
+if [[ $pac_rc -eq 0 && -x "$prism" ]]; then
+    echo
+    echo "== Prism plugin: rebuilt only if the update made it stale"
+    run "$prism"
+fi
+
 echo
 echo "== Summary"
 [[ $pac_rc -eq 0 ]] && echo "  pacman: ok" || echo "  pacman: FAILED (exit $pac_rc)"

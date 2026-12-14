@@ -1718,6 +1718,8 @@ BINARIES
         row WARN "prism native plugin" "hypr/config/prism_native.lua is missing; input.lua requires it"
     elif command -v luac >/dev/null && ! luac -p "$REPO/hypr/config/prism_native.lua" 2>/dev/null; then
         row WARN "prism native plugin" "hypr/config/prism_native.lua has a syntax error; the swipe falls back to the old path"
+    elif [[ -f "$pn_flag" && ! -x "$REPO/hypr/scripts/overview/prism-build.sh" ]]; then
+        row WARN "prism native plugin" "hypr/scripts/overview/prism-build.sh is missing or not executable; the plugin will not load or rebuild"
     elif [[ ! -f "$pn_flag" ]]; then
         row OK "prism native plugin" "off (opt-in); the Quickshell Prism is live. Enable: make -C hypr/plugins/prism, then touch ~/.config/hypr/prism-native"
     elif [[ ! -f "$pn_so" ]]; then
@@ -1726,9 +1728,9 @@ BINARIES
         pn_built=$(readelf -p .prism_abi "$pn_so" 2>/dev/null | sed -nE 's/^[[:blank:]]*\[[[:blank:]]*0\][[:blank:]]*([^[:blank:]]+)[[:blank:]]*$/\1/p')
         pn_running=$(Hyprland --version-json 2>/dev/null | jq -r '.abiHash // empty' 2>/dev/null)
         if [[ -z "$pn_built" || -z "$pn_running" ]]; then
-            row WARN "prism native plugin" "could not read the plugin or Hyprland ABI; rebuild: make -C $REPO/hypr/plugins/prism"
+            row WARN "prism native plugin" "could not read the plugin or Hyprland ABI; rebuild: $REPO/hypr/scripts/overview/prism-build.sh"
         elif [[ "$pn_built" != "$pn_running" ]]; then
-            row WARN "prism native plugin" "built for a different Hyprland (Hyprland updated?); rebuild: make -C $REPO/hypr/plugins/prism. Quickshell is used until then"
+            row WARN "prism native plugin" "built for a different Hyprland (Hyprland updated?); rebuild: $REPO/hypr/scripts/overview/prism-build.sh (it also runs at login). Quickshell is used until then"
         else
             # Opted in and built is not the same as loaded: on 2026-11-24 the plugin silently did
             # not load at login (hl.plugin.load does nothing once the config has been read).
@@ -1741,7 +1743,7 @@ BINARIES
             elif [[ "$pn_loaded" -ge 1 ]]; then
                 row OK "prism native plugin" "opted in, built for this Hyprland (ABI matches), loaded"
             else
-                row WARN "prism native plugin" "opted in and built, but NOT loaded: $(cat "${XDG_RUNTIME_DIR:-/tmp}/prism/load-result" 2>/dev/null || echo 'no answer recorded'). Load once with: hyprctl plugin load $pn_so"
+                row WARN "prism native plugin" "opted in and built, but NOT loaded: $(cat "${XDG_RUNTIME_DIR:-/tmp}/prism/load-result" 2>/dev/null || echo 'no answer recorded'). Load with: $REPO/hypr/scripts/overview/prism-build.sh load"
             fi
         fi
     fi
