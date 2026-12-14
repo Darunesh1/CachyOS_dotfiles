@@ -1,6 +1,8 @@
 #include "render.hpp"
 
 #include <hyprland/src/render/Renderer.hpp>
+#include <hyprland/src/output/Monitor.hpp>
+#include <hyprland/src/workspace/HLWorkspace.hpp>
 #include <hyprgraphics/image/Image.hpp>
 
 #include <pango/pangocairo.h>
@@ -140,10 +142,10 @@ std::vector<SMeshRenderVertex> mesh(const ProjectedFace& face, const Cover& cove
 
 class FacePass final : public IPassElement {
 public:
-    FacePass(std::vector<DrawFace> faces, double openness, SP<Render::ITexture> wallpaper, Cover cover,
+    FacePass(std::vector<DrawFace> faces, double openness, double solid, SP<Render::ITexture> wallpaper, Cover cover,
              SP<Render::ITexture> accent, SP<Render::ITexture> soft, SP<Render::ITexture> shade,
              std::optional<DrawGhost> ghost)
-        : faces_(std::move(faces)), openness_(openness), wallpaper_(std::move(wallpaper)), cover_(cover),
+        : faces_(std::move(faces)), openness_(openness), solid_(static_cast<float>(solid)), wallpaper_(std::move(wallpaper)), cover_(cover),
           accent_(std::move(accent)), soft_(std::move(soft)), shade_(std::move(shade)), ghost_(std::move(ghost)) {}
 
     const char* passName() override { return prism::passName; }
@@ -174,7 +176,7 @@ public:
                 {0, 1, cover_.u0, cover_.v0 + cover_.vh},
                 {1, 1, cover_.u0 + cover_.uw, cover_.v0 + cover_.vh}};
             gl->renderTextureMesh(ctx, wallpaper_, output, wall,
-                                  {.damage = &ctx.m_data.damage, .a = static_cast<float>(openness_), .allowDim = false});
+                                  {.damage = &ctx.m_data.damage, .a = static_cast<float>(openness_) * solid_, .allowDim = false});
         }
         constexpr int bands = 16;
         const bool glass = wallpaper_ && wallpaper_->ok();
@@ -185,11 +187,11 @@ public:
             const double bottom = std::floor(size.y * (i + 1) / bands);
             const CBox band{0, top, size.x, bottom - top};
             const auto colour = glass
-                ? CHyprColor(0.02, 0.03, 0.06, (0.28 + 0.27 * t) * openness_)
-                : CHyprColor(0.075 - 0.05 * t, 0.095 - 0.062 * t, 0.15 - 0.09 * t, openness_);
+                ? CHyprColor(0.02, 0.03, 0.06, (0.28 + 0.27 * t) * openness_ * solid_)
+                : CHyprColor(0.075 - 0.05 * t, 0.095 - 0.062 * t, 0.15 - 0.09 * t, openness_ * solid_);
             gl->renderRect(ctx, band, colour, {.damage = &ctx.m_data.damage});
         }
-        const auto a = static_cast<float>(openness_);
+        const auto a = static_cast<float>(openness_) * solid_;
         for (const auto& face : faces_) {
             if (shade_ && shade_->ok())
                 for (const auto& ring : face.shadow)
@@ -198,9 +200,9 @@ public:
                                               {.damage = &ctx.m_data.damage, .a = a, .allowDim = false});
             if (!face.wallVertices.empty() && wallpaper_ && wallpaper_->ok())
                 gl->renderTextureMesh(ctx, wallpaper_, output, face.wallVertices,
-                                      {.damage = &ctx.m_data.damage, .allowDim = false});
+                                      {.damage = &ctx.m_data.damage, .a = solid_, .allowDim = false});
             gl->renderTextureMesh(ctx, face.texture, output, face.vertices,
-                                  {.damage = &ctx.m_data.damage, .allowDim = false});
+                                  {.damage = &ctx.m_data.damage, .a = solid_, .allowDim = false});
             const auto& line = face.current || face.hover ? accent_ : soft_;
             if (line && line->ok() && !face.edge.empty())
                 gl->renderTextureMesh(ctx, line, output, face.edge,
@@ -227,6 +229,7 @@ public:
 private:
     std::vector<DrawFace> faces_;
     double openness_;
+    float solid_; // see handOver
     SP<Render::ITexture> wallpaper_;
     Cover cover_;
     SP<Render::ITexture> accent_, soft_, shade_;
@@ -267,6 +270,11 @@ void FaceRenderer::enqueue(Render::CRenderContext& ctx, const Snapshot& state,
         shade_ = solid(0, 0, 0, 22);                    // black at 9 %: three rings add up to a soft shadow
     const double outW = size.x, outH = size.y;
     const double frontPixels = 0.62 * outW;
+
+    const auto real = ctx.m_data.pMonitor->m_activeWorkspace;
+    const auto realId = real ? real->numberedID() : std::nullopt;
+    const bool sameWorkspace =
+        realId && state.frontWorkspace && static_cast<WorkspaceId>(*realId) == *state.frontWorkspace;
 
     std::vector<DrawFace> faces;
     const auto projected = projectFaces(workspaces, state.facePosition, state.openness, state.flatness);
@@ -344,7 +352,7 @@ void FaceRenderer::enqueue(Render::CRenderContext& ctx, const Snapshot& state,
         ++enqueues;
     if (!faces.empty())
         Render::IHyprRenderer::addPassElement(
-            ctx, makeUnique<FacePass>(std::move(faces), state.openness, wallpaper_, cover, accentEdge_, softEdge_,
+            ctx, makeUnique<FacePass>(std::move(faces), state.openness, handOver(state.openness, sameWorkspace), wallpaper_, cover, accentEdge_, softEdge_,
                                       shade_, std::move(ghost)));
 }
 

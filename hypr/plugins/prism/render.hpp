@@ -72,6 +72,17 @@ struct ProjectedFace {
 // Keep projection independent of compositor objects so geometry can be replayed
 // without a GL context. Results are sorted back to front for painter's order.
 //
+// How solid the cube is drawn. When the real screen already shows the workspace in front,
+// the last part of closing (and the first of opening) fades between the two, so what the
+// cube does not draw (borders, rounded corners, blur) does not appear in one jump.
+inline double handOver(double openness, bool sameWorkspace) {
+    constexpr double span = 0.15;
+    if (!sameWorkspace || !std::isfinite(openness))
+        return 1;
+    return std::clamp(openness / span, 0.0, 1.0);
+}
+
+//
 // `flatness` 0 is the cube; 1 is a flat row of every workspace, small enough to fit the
 // screen, used while a window is dragged so each workspace is a drop target.
 inline std::vector<ProjectedFace> projectFaces(std::span<const WorkspaceId> workspaces,

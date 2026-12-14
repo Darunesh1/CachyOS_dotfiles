@@ -35,6 +35,13 @@ void checkSameFrame(std::span<const prism::ProjectedFace> a, std::span<const pri
 int main() {
     using prism::projectFaces;
     const std::vector<prism::WorkspaceId> ids{9, 2, 16, 8, 4, 7};
+    // Near closed the cube fades over the real screen, when both show the same workspace.
+    using prism::handOver;
+    check(near(handOver(0, true), 0) && near(handOver(0.075, true), 0.5), "no fade at the ends");
+    check(near(handOver(0.15, true), 1) && near(handOver(1, true), 1), "the open cube is see-through");
+    check(near(handOver(0.05, false), 1), "faded over a different workspace");
+    check(near(handOver(std::numeric_limits<double>::quiet_NaN(), true), 1), "a bad openness hid the cube");
+
     check(projectFaces({}, 0, 1).empty(), "empty workspace collection drew a face");
     check(projectFaces(ids, std::numeric_limits<double>::infinity(), 1).empty(), "invalid angle was rendered");
 
