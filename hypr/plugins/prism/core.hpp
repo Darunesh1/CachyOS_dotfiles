@@ -22,6 +22,8 @@ struct Snapshot {
     bool animating;
     // The workspace being closed onto, known as soon as the close starts.
     std::optional<WorkspaceId> selection = std::nullopt;
+    // Fingers are still on a swipe: where the cube ends up is not decided yet.
+    bool held = false;
 };
 
 class Core {

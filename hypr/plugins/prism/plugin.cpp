@@ -584,6 +584,8 @@ int snapshot(lua_State* state) noexcept {
     lua_setfield(state, -2, "targetWorkspace");
     pushWorkspace(state, current.selection);
     lua_setfield(state, -2, "selection");
+    lua_pushboolean(state, current.held);
+    lua_setfield(state, -2, "held");
     return 1;
 }
 

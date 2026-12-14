@@ -168,23 +168,29 @@ M.shift = shift
 -- A number that was closed while the cube was open is left alone: focusing it would silently
 -- create an empty workspace.
 local function go_to(p, id)
-    if not id or id == active_id() then return end
+    if not id or id == active_id() then return false end
     local exists = false
     for _, other in ipairs(workspace_ids()) do
         if other == id then exists = true break end
     end
-    if not exists then return end
+    if not exists then return false end
     hl.dispatch(hl.dsp.focus({ workspace = id }))
     -- No fade left running when the cube gets out of the way. (The check: an older plugin.)
     if p.warpWorkspaces then p.warpWorkspaces() end
+    return true
 end
 
 -- Called as soon as a close starts, so the real screen already shows the chosen workspace
--- when the cube reaches it. Without a choice (Escape, after a close that was turned round)
--- that is the workspace the cube was opened from.
+-- when the cube reaches it. Nothing is chosen while fingers are still on a swipe. Without a
+-- choice (Escape) there is nothing to do, unless a close that was turned round had already
+-- switched: then it goes back to where the cube was opened.
+local moved = false
+
 local function switch_now(p)
     local s = p.snapshot()
-    if s.phase == "closing" then go_to(p, s.selection or s.originWorkspace) end
+    if s.phase ~= "closing" or s.held then return end
+    local target = s.selection or (moved and s.originWorkspace) or nil
+    if go_to(p, target) then moved = true end
 end
 
 -- ── Keys while the cube is open ─────────────────────────────────────────────
@@ -246,6 +252,7 @@ local function watch()
             leave_keys()
             -- Usually done already, when the close started.
             go_to(p, chosen)
+            moved = false
             return
         end
         if s.phase == "open" then enter_keys() end
@@ -360,6 +367,7 @@ function M.reset()
     local p = plugin()
     if p then p.reset() end
     watching = false
+    moved = false
     leave_keys()
 end
 

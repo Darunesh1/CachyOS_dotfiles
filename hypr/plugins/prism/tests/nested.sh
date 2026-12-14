@@ -452,6 +452,41 @@ return s.phase" opening
     expect_lua 'Switch: SUPER+O closes onto 3 at once' "_G.drv.toggle(); $now" 'closing 3'
     wait_phase closed
     expect_lua 'Switch: reset' "_G.drv.reset(); return hl.plugin.prism.snapshot().phase" closed
+
+    # A close turned round, then a swipe down held still: nothing is chosen until the fingers
+    # lift, so the real screen must not move.
+    local up="local u = _G.drv.gesture('up'); assert(u.start({ delta = { x = 0, y = -6 }, time_ms = 1000 })); u.update({ delta = { x = 0, y = -400 }, time_ms = 1100 }); u.finish({ cancelled = false })"
+    local held="_G.h = _G.drv.gesture('down'); assert(_G.h.start({ delta = { x = 0, y = 6 }, time_ms = 2000 })); _G.h.update({ delta = { x = 0, y = 100 }, time_ms = 2100 })"
+    local active='return tostring(hl.get_active_workspace().id)'
+    expect_lua 'Turn round: go to workspace 2' "hl.dispatch(hl.dsp.focus({ workspace = 2 })); $active" 2
+    expect_lua 'Turn round: open' "return tostring(_G.drv.toggle())" true
+    wait_phase open
+    expect_lua 'Turn round: turn to 3' "local p = hl.plugin.prism; assert(p.rotate(1)); return tostring(p.snapshot().targetWorkspace)" 3
+    for (( i = 0; i < 50; ++i )); do
+        [[ $(nested_ctl repl 'return tostring(hl.plugin.prism.snapshot().animating)') == false ]] && break
+        /usr/bin/sleep 0.1
+    done
+    expect_lua 'Turn round: close onto 3, swipe up again' "_G.drv.toggle(); $up; return 'ok'" ok
+    wait_phase open
+    expect_lua 'Turn round: hold a swipe down' "$held; return 'ok'" ok
+    /usr/bin/sleep 0.5
+    expect_lua 'Turn round: still on 3 while held' "$active" 3
+    expect_lua 'Turn round: let go without closing' "_G.h.finish({ cancelled = true }); $active" 3
+    wait_phase open
+    expect_lua 'Turn round: Escape' "assert(hl.plugin.prism.close(false)); return 'ok'" ok
+    wait_phase closed
+    /usr/bin/sleep 0.5
+    expect_lua 'Turn round: Escape returns to where the cube was opened' "$active" 2
+    # Nothing was switched by the cube: if focus moved by itself meanwhile (another monitor),
+    # Escape must not drag it back.
+    expect_lua 'Escape elsewhere: open on 2' "hl.dispatch(hl.dsp.focus({ workspace = 2 })); _G.drv.reset(); return tostring(_G.drv.toggle())" true
+    wait_phase open
+    expect_lua 'Escape elsewhere: focus moves, then Escape' "hl.dispatch(hl.dsp.focus({ workspace = 3 })); assert(hl.plugin.prism.close(false)); return 'ok'" ok
+    wait_phase closed
+    /usr/bin/sleep 0.5
+    expect_lua 'Escape elsewhere: focus stays on 3' "$active" 3
+
+    expect_lua 'Turn round: reset' "_G.drv.reset(); return hl.plugin.prism.snapshot().phase" closed
 }
 
 # The auto-load path of the real config: opted in by a flag file, loaded from Lua. This is
