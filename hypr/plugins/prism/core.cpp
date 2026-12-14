@@ -339,7 +339,7 @@ Snapshot Core::snapshot() const {
         (facePosition_ != targetFacePosition_ || faceVelocity_ != 0);
     const auto flatAnimating = flatness_ != (targetFlat_ ? 1.0 : 0.0) || flatVelocity_ != 0;
     return {currentPhase, openness_, facePosition_, flatness_, workspaceAt(workspaces_, facePosition_), originWorkspace_,
-        opennessAnimating || faceAnimating || flatAnimating};
+        opennessAnimating || faceAnimating || flatAnimating, pendingSelection_ ? pendingSelection_ : selection_};
 }
 
 std::optional<WorkspaceId> Core::takeSelection() {

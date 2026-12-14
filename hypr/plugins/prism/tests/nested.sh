@@ -418,6 +418,40 @@ return s.phase" opening
     wait_phase open
     expect_lua 'Wrap: turn right from the last' "local first; for _, w in ipairs(hl.get_workspaces()) do if w.id > 0 and (not first or w.id < first) then first = w.id end end; assert(hl.plugin.prism.rotate(1)); return tostring(hl.plugin.prism.snapshot().targetWorkspace == first)" true
     expect_lua 'Wrap: close' "_G.drv.reset(); return hl.plugin.prism.snapshot().phase" closed
+
+    # The workspace changes underneath the cube as the close starts, not after it has gone:
+    # otherwise you see the chosen face, then the old workspace, then a fade.
+    local front_is='return tostring(hl.plugin.prism.snapshot().targetWorkspace)'
+    local down="local g = _G.drv.gesture('down'); assert(g.start({ delta = { x = 0, y = 6 }, time_ms = 1000 })); g.update({ delta = { x = 0, y = 220 }, time_ms = 1100 })"
+    local now="local s = hl.plugin.prism.snapshot(); return s.phase .. ' ' .. tostring(hl.get_active_workspace().id)"
+    open_on_one() {
+        expect_lua 'Switch: go to workspace 1' "hl.dispatch(hl.dsp.focus({ workspace = 1 })); return tostring(hl.get_active_workspace().id)" 1
+        expect_lua 'Switch: open' "return tostring(_G.drv.toggle())" true
+        wait_phase open
+        expect_lua 'Switch: turn to 3' "local p = hl.plugin.prism; assert(p.rotate(1)); assert(p.rotate(1)); return tostring(p.snapshot().targetWorkspace)" 3
+        for (( i = 0; i < 50; ++i )); do
+            [[ $(nested_ctl repl 'return tostring(hl.plugin.prism.snapshot().animating)') == false ]] && break
+            /usr/bin/sleep 0.1
+        done
+    }
+    open_on_one
+    expect_lua 'Switch: swipe down, already on 3 while closing' "$down; g.finish({ cancelled = false }); $now" 'closing 3'
+    wait_phase closed
+    /usr/bin/sleep 0.5
+    expect_lua 'Switch: still on 3 after the close' 'return tostring(hl.get_active_workspace().id)' 3
+
+    open_on_one
+    expect_lua 'Switch: a cancelled swipe down stays on 1' "$down; g.finish({ cancelled = true }); return tostring(hl.get_active_workspace().id)" 1
+    wait_phase open
+    expect_lua 'Switch: Escape returns to where you were' "assert(hl.plugin.prism.close(false)); return 'ok'" ok
+    wait_phase closed
+    /usr/bin/sleep 0.5
+    expect_lua 'Switch: still on 1 after Escape' 'return tostring(hl.get_active_workspace().id)' 1
+
+    open_on_one
+    expect_lua 'Switch: SUPER+O closes onto 3 at once' "_G.drv.toggle(); $now" 'closing 3'
+    wait_phase closed
+    expect_lua 'Switch: reset' "_G.drv.reset(); return hl.plugin.prism.snapshot().phase" closed
 }
 
 # The auto-load path of the real config: opted in by a flag file, loaded from Lua. This is

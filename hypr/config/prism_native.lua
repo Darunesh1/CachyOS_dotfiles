@@ -164,6 +164,29 @@ local function shift(delta)
 end
 M.shift = shift
 
+-- ── Switching underneath the cube ───────────────────────────────────────────
+-- A number that was closed while the cube was open is left alone: focusing it would silently
+-- create an empty workspace.
+local function go_to(p, id)
+    if not id or id == active_id() then return end
+    local exists = false
+    for _, other in ipairs(workspace_ids()) do
+        if other == id then exists = true break end
+    end
+    if not exists then return end
+    hl.dispatch(hl.dsp.focus({ workspace = id }))
+    -- No fade left running when the cube gets out of the way. (The check: an older plugin.)
+    if p.warpWorkspaces then p.warpWorkspaces() end
+end
+
+-- Called as soon as a close starts, so the real screen already shows the chosen workspace
+-- when the cube reaches it. Without a choice (Escape, after a close that was turned round)
+-- that is the workspace the cube was opened from.
+local function switch_now(p)
+    local s = p.snapshot()
+    if s.phase == "closing" then go_to(p, s.selection or s.originWorkspace) end
+end
+
 -- ── Keys while the cube is open ─────────────────────────────────────────────
 -- A submap, so arrow keys do not leak into the app underneath. Escape and the
 -- watchdog below always leave it: a stuck submap would eat your keyboard.
@@ -186,9 +209,10 @@ hl.define_submap("prism", function()
     hl.bind("SHIFT + Left",  function() shift(-1) end)
     hl.bind("Right",    function() local p = plugin(); if p then p.rotate(1) end end)
     hl.bind("Left",     function() local p = plugin(); if p then p.rotate(-1) end end)
-    hl.bind("Return",   function() local p = plugin(); if p then p.close(true) end end)
-    hl.bind("KP_Enter", function() local p = plugin(); if p then p.close(true) end end)
-    hl.bind("Escape",   function() local p = plugin(); if p then p.close(false) end end)
+    local function close(select) local p = plugin(); if p then p.close(select); switch_now(p) end end
+    hl.bind("Return",   function() close(true) end)
+    hl.bind("KP_Enter", function() close(true) end)
+    hl.bind("Escape",   function() close(false) end)
     -- Any other key leaves the cube open and does nothing, so a stray key is harmless.
     hl.bind("catchall", hl.dsp.no_op())
 end)
@@ -220,18 +244,13 @@ local function watch()
             local chosen = p.takeSelection()
             watching = false
             leave_keys()
-            -- Only a workspace that still exists: focusing a number that was closed while
-            -- the cube was open would silently create an empty one.
-            local exists = false
-            for _, id in ipairs(workspace_ids()) do
-                if id == chosen then exists = true break end
-            end
-            if chosen and exists and chosen ~= active_id() then
-                hl.dispatch(hl.dsp.focus({ workspace = chosen }))
-            end
+            -- Usually done already, when the close started.
+            go_to(p, chosen)
             return
         end
         if s.phase == "open" then enter_keys() end
+        -- A close the plugin started itself (a three-finger swipe or a click on a face).
+        switch_now(p)
         -- A window dropped on another workspace in the overview. Moved silently (follow = false):
         -- without it Hyprland also switches to the destination, which would land you somewhere
         -- you did not ask to go (the same call the Quickshell version used, measured there).
@@ -309,6 +328,7 @@ function M.gesture(dir)
             local p = plugin()
             if p then
                 p.finish(e.cancelled and true or false, vy)
+                switch_now(p)
                 watch()
             end
         end,
@@ -329,6 +349,7 @@ function M.toggle()
         p.open(cur)
     else
         p.close(true)
+        switch_now(p)
     end
     watch()
     return true

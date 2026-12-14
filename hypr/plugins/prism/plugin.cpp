@@ -10,6 +10,7 @@
 #include <hyprland/src/workspace/HLWorkspace.hpp>
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/managers/SessionLockManager.hpp>
+#include <hyprland/src/state/WorkspaceState.hpp>
 #include <hyprland/src/managers/input/InputManager.hpp>
 #include <hyprland/src/output/Monitor.hpp>
 #include <linux/input-event-codes.h>
@@ -581,6 +582,8 @@ int snapshot(lua_State* state) noexcept {
     lua_setfield(state, -2, "animating");
     pushWorkspace(state, core.targetFront());
     lua_setfield(state, -2, "targetWorkspace");
+    pushWorkspace(state, current.selection);
+    lua_setfield(state, -2, "selection");
     return 1;
 }
 
@@ -876,6 +879,28 @@ void redrawFaces(std::span<const prism::WorkspaceId> workspaces) noexcept {
     }
 }
 
+// Ends a running workspace switch animation at once: the switch Lua makes underneath the cube
+// must be complete when the cube gets out of the way.
+int warpWorkspaces(lua_State* state) noexcept {
+    try {
+        if (!State::workspaceState())
+            return pushResult(state, false);
+        for (const auto& ref : State::workspaceState()->workspaceRefs()) {
+            const auto workspace = ref.lock();
+            if (!workspace)
+                continue;
+            if (workspace->m_alpha)
+                workspace->m_alpha->warp();
+            if (workspace->m_renderOffset)
+                workspace->m_renderOffset->warp();
+        }
+        requestFrame();
+        return pushResult(state, true);
+    } catch (...) {
+        return pushResult(state, false);
+    }
+}
+
 struct LuaBinding {
     const char* name;
     PLUGIN_LUA_FN callback;
@@ -906,6 +931,7 @@ constexpr std::array luaBindings{
     LuaBinding{"pointerScroll", pointerScroll},
     LuaBinding{"reset", reset},
     LuaBinding{"takeSelection", takeSelection},
+    LuaBinding{"warpWorkspaces", warpWorkspaces},
 };
 
 void unregisterBindings(HANDLE handle, std::size_t registered) noexcept {

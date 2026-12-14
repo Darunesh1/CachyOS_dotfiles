@@ -20,6 +20,8 @@ struct Snapshot {
     std::optional<WorkspaceId> frontWorkspace;
     std::optional<WorkspaceId> originWorkspace;
     bool animating;
+    // The workspace being closed onto, known as soon as the close starts.
+    std::optional<WorkspaceId> selection = std::nullopt;
 };
 
 class Core {
